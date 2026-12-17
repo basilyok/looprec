@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">LoopRec</string>
+    <string name="notif_channel_recording_name">Active Loop Recording</string>
+    <string name="notif_channel_recording_desc">Silent status notification while LoopRec maintains the rolling audio buffer</string>
+    <string name="notif_channel_saved_name">Saved Audio Loops</string>
+    <string name="notif_channel_saved_desc">Confirmation alerts when a rolling audio loop is saved</string>
+    <string name="notif_action_save">Save Loop</string>
+    <string name="notif_action_stop">Stop</string>
+</resources>
