@@ -6,6 +6,7 @@
 
 - **Retroactive Rolling Loop Buffer**: Continuously keeps only the configured window (e.g., `30s`, `1m`, `5m`, `15m`, `30m`, `60m`, or any custom 30-second increment) and automatically overwrites older audio.
 - **Instant Non-Interruptive Export**: Tap **Save Last …** inside the app or **Save Loop** directly from the persistent lock-screen notification to mux a standard `.m4a` clip in milliseconds without pausing live audio capture.
+- **Save & Keep Recording**: Tap **Save Last … & Keep Recording** (or **Save & Continue** in the notification) to start an extended clip that begins with the buffered last X and keeps growing with live audio until you tap **Finish & Save Clip** (or Discard). The rolling loop keeps running underneath, and Stop also saves an in-progress clip. Exports stream from disk, so even long clips use little memory.
 - **Configurable Audio Quality Presets**:
   - **Eco Voice (Low)** — `16 kHz · Mono · 32 kbps AAC` (~0.23 MB/min · Lowest battery)
   - **Balanced (Standard)** — `24 kHz · Mono · 64 kbps AAC` (~0.46 MB/min · Low battery)

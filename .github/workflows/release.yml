@@ -1,17 +1,22 @@
 name: Release APK
 
 on:
+  push:
+    tags: ["v*"]
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
         description: "Release tag to attach APK to"
-        required: false
-        default: "v1.0.0"
+        required: true
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   build-and-upload:
@@ -39,8 +44,10 @@ jobs:
       - name: Upload APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag || 'v1.0.0' }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
         run: |
           APK_NAME="LoopRec-${RELEASE_TAG}.apk"
           cp app/build/outputs/apk/release/app-release.apk "${APK_NAME}"
+          gh release view "${RELEASE_TAG}" > /dev/null 2>&1 || \
+            gh release create "${RELEASE_TAG}" --title "LoopRec ${RELEASE_TAG}" --generate-notes
           gh release upload "${RELEASE_TAG}" "${APK_NAME}" --clobber

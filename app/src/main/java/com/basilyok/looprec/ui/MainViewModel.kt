@@ -55,6 +55,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         LoopRecordingService.saveCurrentLoop(app)
     }
 
+    fun saveAndKeepRecording() {
+        LoopRecordingService.startExtendedClip(app)
+    }
+
+    fun finishExtendedClip() {
+        LoopRecordingService.finishExtendedClip(app)
+    }
+
+    fun discardExtendedClip() {
+        LoopRecordingService.discardExtendedClip(app)
+    }
+
     fun clearLoopBuffer() {
         LoopRecordingService.clearBuffer(app)
     }

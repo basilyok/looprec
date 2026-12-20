@@ -7,6 +7,7 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 
 /**
@@ -19,8 +20,10 @@ import java.nio.ByteBuffer
  *    256 KB bursts when a slab fills (~32–65 seconds per flush depending on bitrate).
  * 3. Keeps app RSS under ~1 MB even for 60-minute stereo loops, protecting the foreground
  *    service from Android's Low Memory Killer (lmkd).
- * 4. Reference-counted sealed slabs allow lock-free disk reads when exporting a loop snapshot
- *    while live audio capture continues uninterrupted.
+ * 4. Reference-counted sealed slabs allow lock-free streaming reads when exporting while live
+ *    audio capture continues uninterrupted.
+ * 5. An optional "pin" (extended clip capture) suspends eviction from the start of the current
+ *    loop window so a clip can include the buffered pre-roll plus everything recorded afterwards.
  */
 class EncodedSlabRingBuffer(
     private val slabDirectory: File,
@@ -35,15 +38,28 @@ class EncodedSlabRingBuffer(
         val data: ByteArray
     )
 
+    /**
+     * Receives streamed frames. [data] is a reused buffer that is only valid for the duration of
+     * the callback; bytes `[0, size)` hold the AAC access unit.
+     */
+    fun interface FrameConsumer {
+        fun onFrame(ptsUs: Long, flags: Int, data: ByteArray, size: Int)
+    }
+
     data class BufferStats(
         val bufferedDurationUs: Long,
         val maxDurationUs: Long,
         val bufferedBytes: Long,
         val sealedSlabCount: Int,
-        val totalFrameCount: Int
+        val totalFrameCount: Int,
+        val isPinned: Boolean = false,
+        val pinnedDurationUs: Long = 0L
     ) {
         val bufferedDurationMs: Long
             get() = bufferedDurationUs / 1_000L
+
+        val pinnedDurationMs: Long
+            get() = pinnedDurationUs / 1_000L
 
         val fillFraction: Float
             get() = if (maxDurationUs <= 0L) 0f
@@ -57,9 +73,20 @@ class EncodedSlabRingBuffer(
         val payloadBytes: Long,
         val frameCount: Int
     ) {
+        /** One reference is held by the ring itself; each in-flight stream adds one more. */
         var refCount: Int = 1
-        var deletedWhenReleased: Boolean = false
     }
+
+    private class ActiveSlabCopy(
+        val cutoffPtsUs: Long,
+        val retainedSlabs: List<SealedSlab>,
+        val frameCount: Int,
+        val ptsUs: LongArray,
+        val flags: IntArray,
+        val offsets: IntArray,
+        val sizes: IntArray,
+        val payload: ByteArray
+    )
 
     private val lock = Any()
 
@@ -79,6 +106,11 @@ class EncodedSlabRingBuffer(
     private val sealedSlabs = ArrayDeque<SealedSlab>()
     private var latestPtsUs: Long = Long.MIN_VALUE
 
+    // Extended-clip pin state
+    private var pinActive: Boolean = false
+    private var pinAwaitingFirstFrame: Boolean = false
+    private var pinnedFromPtsUs: Long = Long.MIN_VALUE
+
     init {
         slabDirectory.mkdirs()
         cleanStaleSlabFiles()
@@ -93,20 +125,16 @@ class EncodedSlabRingBuffer(
     }
 
     fun setMaxDurationUs(newMaxDurationUs: Long) {
-        val slabsToDelete = mutableListOf<File>()
         synchronized(lock) {
             maxDurationUs = newMaxDurationUs.coerceAtLeast(MIN_DURATION_US)
-            if (latestPtsUs != Long.MIN_VALUE) {
-                evictExpiredSlabsLocked(latestPtsUs, slabsToDelete)
-            }
+            evictExpiredSlabsLocked()
         }
-        slabsToDelete.forEach { it.delete() }
     }
 
     fun getMaxDurationUs(): Long = synchronized(lock) { maxDurationUs }
 
     /**
-     * Appends an encoded AAC frame directly from a [MediaCodec] output [ByteBuffer]
+     * Appends an encoded AAC frame directly from a [android.media.MediaCodec] output [ByteBuffer]
      * without allocating intermediate byte arrays.
      */
     fun appendFrame(
@@ -117,12 +145,9 @@ class EncodedSlabRingBuffer(
         flags: Int
     ) {
         if (size <= 0 || size > slabCapacityBytes) return
-        var slabFlushData: PendingSlabFlush? = null
-        val slabsToDelete = mutableListOf<File>()
-
         synchronized(lock) {
             if (activeFrameCount >= maxFramesPerSlab || activeBytesUsed + size > slabCapacityBytes) {
-                slabFlushData = prepareFlushActiveSlabLocked()
+                flushActiveSlabLocked()
             }
 
             val oldPos = sourceBuffer.position()
@@ -137,11 +162,8 @@ class EncodedSlabRingBuffer(
             }
 
             recordActiveFrameMetadataLocked(size = size, ptsUs = ptsUs, flags = flags)
-            evictExpiredSlabsLocked(latestPtsUs, slabsToDelete)
+            evictExpiredSlabsLocked()
         }
-
-        slabFlushData?.let { writeSlabFile(it) }
-        slabsToDelete.forEach { it.delete() }
     }
 
     /**
@@ -155,21 +177,14 @@ class EncodedSlabRingBuffer(
         flags: Int = 0
     ) {
         if (size <= 0 || size > slabCapacityBytes || offset < 0 || offset + size > bytes.size) return
-        var slabFlushData: PendingSlabFlush? = null
-        val slabsToDelete = mutableListOf<File>()
-
         synchronized(lock) {
             if (activeFrameCount >= maxFramesPerSlab || activeBytesUsed + size > slabCapacityBytes) {
-                slabFlushData = prepareFlushActiveSlabLocked()
+                flushActiveSlabLocked()
             }
-
             System.arraycopy(bytes, offset, activePayload, activeBytesUsed, size)
             recordActiveFrameMetadataLocked(size = size, ptsUs = ptsUs, flags = flags)
-            evictExpiredSlabsLocked(latestPtsUs, slabsToDelete)
+            evictExpiredSlabsLocked()
         }
-
-        slabFlushData?.let { writeSlabFile(it) }
-        slabsToDelete.forEach { it.delete() }
     }
 
     private fun recordActiveFrameMetadataLocked(size: Int, ptsUs: Long, flags: Int) {
@@ -189,190 +204,245 @@ class EncodedSlabRingBuffer(
         if (ptsUs > latestPtsUs) {
             latestPtsUs = ptsUs
         }
+        if (pinActive && pinAwaitingFirstFrame) {
+            pinnedFromPtsUs = ptsUs
+            pinAwaitingFirstFrame = false
+        }
     }
 
-    private class PendingSlabFlush(
-        val file: File,
-        val frameCount: Int,
-        val ptsUs: LongArray,
-        val flags: IntArray,
-        val sizes: IntArray,
-        val payloadCopy: ByteArray
-    )
-
-    private fun prepareFlushActiveSlabLocked(): PendingSlabFlush? {
-        if (activeFrameCount == 0) return null
+    /**
+     * Writes the active slab straight from the pre-allocated arrays (no copies). Runs at most once
+     * every ~30–65 seconds, so holding the lock for the short sequential write is negligible.
+     */
+    private fun flushActiveSlabLocked() {
+        val count = activeFrameCount
+        if (count == 0) return
         slabDirectory.mkdirs()
         val seq = nextSlabSequence++
         val slabFile = File(slabDirectory, "slab_${seq.toString().padStart(8, '0')}.bin")
-        val count = activeFrameCount
-        val ptsCopy = activePtsUs.copyOf(count)
-        val flagsCopy = activeFlags.copyOf(count)
-        val sizesCopy = activeSizes.copyOf(count)
-        val bytesCopy = activePayload.copyOf(activeBytesUsed)
+        val written = try {
+            DataOutputStream(BufferedOutputStream(FileOutputStream(slabFile), 32 * 1024)).use { out ->
+                out.writeInt(SLAB_MAGIC)
+                out.writeInt(count)
+                for (i in 0 until count) {
+                    out.writeLong(activePtsUs[i])
+                    out.writeInt(activeFlags[i])
+                    out.writeInt(activeSizes[i])
+                    out.write(activePayload, activeOffsets[i], activeSizes[i])
+                }
+                out.flush()
+            }
+            true
+        } catch (_: IOException) {
+            slabFile.delete()
+            false
+        }
 
-        val sealed = SealedSlab(
-            file = slabFile,
-            firstPtsUs = activePtsUs[0],
-            lastPtsUs = activePtsUs[count - 1],
-            payloadBytes = activeBytesUsed.toLong(),
-            frameCount = count
-        )
-        sealedSlabs.addLast(sealed)
-
+        if (written) {
+            sealedSlabs.addLast(
+                SealedSlab(
+                    file = slabFile,
+                    firstPtsUs = activePtsUs[0],
+                    lastPtsUs = activePtsUs[count - 1],
+                    payloadBytes = activeBytesUsed.toLong(),
+                    frameCount = count
+                )
+            )
+        }
         activeFrameCount = 0
         activeBytesUsed = 0
-
-        return PendingSlabFlush(
-            file = slabFile,
-            frameCount = count,
-            ptsUs = ptsCopy,
-            flags = flagsCopy,
-            sizes = sizesCopy,
-            payloadCopy = bytesCopy
-        )
     }
 
-    private fun writeSlabFile(flush: PendingSlabFlush) {
-        DataOutputStream(BufferedOutputStream(FileOutputStream(flush.file), 32 * 1024)).use { out ->
-            out.writeInt(SLAB_MAGIC)
-            out.writeInt(flush.frameCount)
-            var cursor = 0
-            for (i in 0 until flush.frameCount) {
-                val frameSize = flush.sizes[i]
-                out.writeLong(flush.ptsUs[i])
-                out.writeInt(flush.flags[i])
-                out.writeInt(frameSize)
-                out.write(flush.payloadCopy, cursor, frameSize)
-                cursor += frameSize
-            }
-            out.flush()
-        }
+    private fun windowCutoffLocked(): Long = latestPtsUs + nominalFrameDurationUs - maxDurationUs
+
+    private fun retentionCutoffLocked(): Long {
+        val windowCutoff = windowCutoffLocked()
+        if (!pinActive) return windowCutoff
+        if (pinAwaitingFirstFrame) return Long.MIN_VALUE
+        return minOf(windowCutoff, pinnedFromPtsUs)
     }
 
-    private fun readSlabFile(file: File, cutoffPtsUs: Long, outFrames: MutableList<EncodedFrame>) {
-        if (!file.exists()) return
-        DataInputStream(BufferedInputStream(FileInputStream(file), 32 * 1024)).use { input ->
-            val magic = input.readInt()
-            if (magic != SLAB_MAGIC) return
-            val count = input.readInt()
-            for (i in 0 until count) {
-                val pts = input.readLong()
-                val flags = input.readInt()
-                val size = input.readInt()
-                if (size < 0 || size > slabCapacityBytes) return
-                if (pts >= cutoffPtsUs) {
-                    val buf = ByteArray(size)
-                    input.readFully(buf)
-                    outFrames.add(EncodedFrame(ptsUs = pts, flags = flags, data = buf))
-                } else {
-                    var remaining = size
-                    while (remaining > 0) {
-                        val skipped = input.skipBytes(remaining)
-                        if (skipped <= 0) {
-                            input.readByte()
-                            remaining -= 1
-                        } else {
-                            remaining -= skipped
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun evictExpiredSlabsLocked(referenceLatestPtsUs: Long, filesToDelete: MutableList<File>) {
-        val cutoffPtsUs = referenceLatestPtsUs - maxDurationUs
+    private fun evictExpiredSlabsLocked() {
+        if (latestPtsUs == Long.MIN_VALUE) return
+        val cutoffPtsUs = retentionCutoffLocked()
         while (sealedSlabs.isNotEmpty()) {
             val oldest = sealedSlabs.first()
-            if (oldest.lastPtsUs + nominalFrameDurationUs <= cutoffPtsUs) {
+            if (oldest.lastPtsUs < cutoffPtsUs) {
                 sealedSlabs.removeFirst()
-                oldest.refCount -= 1
-                if (oldest.refCount <= 0) {
-                    filesToDelete.add(oldest.file)
-                } else {
-                    oldest.deletedWhenReleased = true
-                }
+                releaseSlabLocked(oldest)
             } else {
                 break
             }
         }
     }
 
+    private fun releaseSlabLocked(slab: SealedSlab) {
+        slab.refCount -= 1
+        if (slab.refCount <= 0) {
+            slab.file.delete()
+        }
+    }
+
+    private fun isEmptyLocked(): Boolean =
+        latestPtsUs == Long.MIN_VALUE || (sealedSlabs.isEmpty() && activeFrameCount == 0)
+
+    private fun earliestPtsLocked(): Long = when {
+        sealedSlabs.isNotEmpty() -> sealedSlabs.first().firstPtsUs
+        activeFrameCount > 0 -> activePtsUs[0]
+        else -> Long.MIN_VALUE
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Extended clip ("save X and keep recording") pinning
+    // ---------------------------------------------------------------------------------------
+
     /**
-     * Captures a frame-accurate snapshot of the most recent [maxDurationUs] window without
-     * pausing live audio capture.
+     * Starts retaining audio from the beginning of the current loop window onward (no eviction
+     * past that point) until [releasePin] is called.
+     *
+     * @return the pre-roll duration (already-buffered audio included in the clip), in microseconds.
      */
-    fun snapshotWindow(): List<EncodedFrame> {
-        val retainedSlabs: List<SealedSlab>
-        val activeSnapshot = mutableListOf<EncodedFrame>()
-        val cutoffPtsUs: Long
-
+    fun beginPinnedCapture(): Long {
         synchronized(lock) {
-            if (latestPtsUs == Long.MIN_VALUE || (sealedSlabs.isEmpty() && activeFrameCount == 0)) {
-                return emptyList()
+            if (pinActive) return pinnedDurationLocked()
+            pinActive = true
+            if (isEmptyLocked()) {
+                pinAwaitingFirstFrame = true
+                pinnedFromPtsUs = Long.MIN_VALUE
+                return 0L
             }
-            // Allow nominalFrameDurationUs so a full window includes its boundary frame
-            cutoffPtsUs = (latestPtsUs + nominalFrameDurationUs) - maxDurationUs
+            pinAwaitingFirstFrame = false
+            pinnedFromPtsUs = maxOf(windowCutoffLocked(), earliestPtsLocked())
+            return pinnedDurationLocked()
+        }
+    }
 
-            retainedSlabs = sealedSlabs.filter { it.lastPtsUs >= cutoffPtsUs }
-            retainedSlabs.forEach { it.refCount += 1 }
+    fun isPinActive(): Boolean = synchronized(lock) { pinActive }
 
-            for (i in 0 until activeFrameCount) {
-                val pts = activePtsUs[i]
-                if (pts >= cutoffPtsUs) {
-                    val start = activeOffsets[i]
-                    val size = activeSizes[i]
-                    val copy = activePayload.copyOfRange(start, start + size)
-                    activeSnapshot.add(
-                        EncodedFrame(
-                            ptsUs = pts,
-                            flags = activeFlags[i],
-                            data = copy
-                        )
-                    )
-                }
-            }
+    fun releasePin() {
+        synchronized(lock) {
+            pinActive = false
+            pinAwaitingFirstFrame = false
+            pinnedFromPtsUs = Long.MIN_VALUE
+            evictExpiredSlabsLocked()
+        }
+    }
+
+    private fun pinnedDurationLocked(): Long {
+        if (!pinActive || pinAwaitingFirstFrame || latestPtsUs == Long.MIN_VALUE) return 0L
+        return (latestPtsUs + nominalFrameDurationUs - pinnedFromPtsUs).coerceAtLeast(0L)
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Streaming reads
+    // ---------------------------------------------------------------------------------------
+
+    /** Streams the most recent loop window, oldest first. Returns the number of frames emitted. */
+    fun streamWindow(consumer: FrameConsumer): Int =
+        streamFrames(consumer) { windowCutoffLocked() }
+
+    /** Streams everything retained since [beginPinnedCapture]. Returns frames emitted. */
+    fun streamPinned(consumer: FrameConsumer): Int =
+        streamFrames(consumer) {
+            if (!pinActive || pinAwaitingFirstFrame) null else pinnedFromPtsUs
         }
 
-        val result = ArrayList<EncodedFrame>(
-            retainedSlabs.sumOf { it.frameCount } + activeSnapshot.size
-        )
+    private fun streamFrames(consumer: FrameConsumer, cutoffSelector: () -> Long?): Int {
+        val captured: ActiveSlabCopy = synchronized(lock) {
+            if (isEmptyLocked()) return 0
+            val cutoff = cutoffSelector() ?: return 0
+            val retained = sealedSlabs.filter { it.lastPtsUs >= cutoff }
+            retained.forEach { it.refCount += 1 }
+            val count = activeFrameCount
+            ActiveSlabCopy(
+                cutoffPtsUs = cutoff,
+                retainedSlabs = retained,
+                frameCount = count,
+                ptsUs = activePtsUs.copyOf(count),
+                flags = activeFlags.copyOf(count),
+                offsets = activeOffsets.copyOf(count),
+                sizes = activeSizes.copyOf(count),
+                payload = activePayload.copyOf(activeBytesUsed)
+            )
+        }
+
+        var emitted = 0
         try {
-            for (slab in retainedSlabs) {
-                readSlabFile(slab.file, cutoffPtsUs, result)
+            val readBuffer = ByteArray(slabCapacityBytes)
+            for (slab in captured.retainedSlabs) {
+                emitted += readSlabFile(slab.file, captured.cutoffPtsUs, readBuffer, consumer)
             }
-            result.addAll(activeSnapshot)
+            for (i in 0 until captured.frameCount) {
+                val pts = captured.ptsUs[i]
+                if (pts < captured.cutoffPtsUs) continue
+                val size = captured.sizes[i]
+                System.arraycopy(captured.payload, captured.offsets[i], readBuffer, 0, size)
+                consumer.onFrame(pts, captured.flags[i], readBuffer, size)
+                emitted++
+            }
         } finally {
-            val deferredDeletes = mutableListOf<File>()
             synchronized(lock) {
-                for (slab in retainedSlabs) {
-                    slab.refCount -= 1
-                    if (slab.refCount <= 0 && slab.deletedWhenReleased) {
-                        deferredDeletes.add(slab.file)
-                    }
+                captured.retainedSlabs.forEach { releaseSlabLocked(it) }
+            }
+        }
+        return emitted
+    }
+
+    private fun readSlabFile(
+        file: File,
+        cutoffPtsUs: Long,
+        readBuffer: ByteArray,
+        consumer: FrameConsumer
+    ): Int {
+        if (!file.exists()) return 0
+        var emitted = 0
+        DataInputStream(BufferedInputStream(FileInputStream(file), 32 * 1024)).use { input ->
+            if (input.readInt() != SLAB_MAGIC) return 0
+            val count = input.readInt()
+            for (i in 0 until count) {
+                val pts = input.readLong()
+                val flags = input.readInt()
+                val size = input.readInt()
+                if (size < 0 || size > slabCapacityBytes) return emitted
+                input.readFully(readBuffer, 0, size)
+                if (pts >= cutoffPtsUs) {
+                    consumer.onFrame(pts, flags, readBuffer, size)
+                    emitted++
                 }
             }
-            deferredDeletes.forEach { it.delete() }
         }
+        return emitted
+    }
 
-        result.sortBy { it.ptsUs }
-        return result
+    /** Materializes the current loop window in memory (tests / small windows). */
+    fun snapshotWindow(): List<EncodedFrame> {
+        val out = ArrayList<EncodedFrame>()
+        streamWindow { pts, flags, data, size -> out.add(EncodedFrame(pts, flags, data.copyOf(size))) }
+        return out
+    }
+
+    /** Materializes the pinned extended clip in memory (tests). */
+    fun snapshotPinned(): List<EncodedFrame> {
+        val out = ArrayList<EncodedFrame>()
+        streamPinned { pts, flags, data, size -> out.add(EncodedFrame(pts, flags, data.copyOf(size))) }
+        return out
     }
 
     fun stats(): BufferStats {
         synchronized(lock) {
-            if (latestPtsUs == Long.MIN_VALUE || (sealedSlabs.isEmpty() && activeFrameCount == 0)) {
+            if (isEmptyLocked()) {
                 return BufferStats(
                     bufferedDurationUs = 0L,
                     maxDurationUs = maxDurationUs,
                     bufferedBytes = 0L,
                     sealedSlabCount = 0,
-                    totalFrameCount = 0
+                    totalFrameCount = 0,
+                    isPinned = pinActive,
+                    pinnedDurationUs = 0L
                 )
             }
 
-            val cutoffPtsUs = (latestPtsUs + nominalFrameDurationUs) - maxDurationUs
+            val cutoffPtsUs = windowCutoffLocked()
             var rawOldestPtsUs = Long.MAX_VALUE
 
             for (slab in sealedSlabs) {
@@ -406,28 +476,25 @@ class EncodedSlabRingBuffer(
                 maxDurationUs = maxDurationUs,
                 bufferedBytes = totalBytes,
                 sealedSlabCount = sealedSlabs.size,
-                totalFrameCount = totalFrames
+                totalFrameCount = totalFrames,
+                isPinned = pinActive,
+                pinnedDurationUs = pinnedDurationLocked()
             )
         }
     }
 
     fun clear() {
-        val filesToDelete = mutableListOf<File>()
         synchronized(lock) {
             while (sealedSlabs.isNotEmpty()) {
-                val slab = sealedSlabs.removeFirst()
-                slab.refCount -= 1
-                if (slab.refCount <= 0) {
-                    filesToDelete.add(slab.file)
-                } else {
-                    slab.deletedWhenReleased = true
-                }
+                releaseSlabLocked(sealedSlabs.removeFirst())
             }
             activeFrameCount = 0
             activeBytesUsed = 0
             latestPtsUs = Long.MIN_VALUE
+            pinActive = false
+            pinAwaitingFirstFrame = false
+            pinnedFromPtsUs = Long.MIN_VALUE
         }
-        filesToDelete.forEach { it.delete() }
     }
 
     private fun cleanStaleSlabFiles() {

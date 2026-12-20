@@ -55,9 +55,9 @@ object FormattingUtils {
         return formatter.format(Date(epochMs))
     }
 
-    fun buildDefaultClipTitle(epochMs: Long, durationMs: Long): String {
+    fun buildDefaultClipTitle(epochMs: Long, durationMs: Long, prefix: String = "Loop"): String {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(epochMs))
         val dur = formatClockDuration(durationMs)
-        return "Loop $stamp ($dur)"
+        return "$prefix $stamp ($dur)"
     }
 }

@@ -150,4 +150,76 @@ class EncodedSlabRingBufferTest {
         val leftover = tempDir.listFiles()?.filter { it.name.endsWith(".bin") }.orEmpty()
         assertTrue(leftover.isEmpty())
     }
+
+    @Test
+    fun `pinned capture retains pre-roll plus live audio until released`() {
+        val buffer = EncodedSlabRingBuffer(
+            slabDirectory = tempDir,
+            initialMaxDurationUs = 3_000_000L,
+            slabCapacityBytes = 120,
+            maxFramesPerSlab = 8
+        )
+        buffer.setNominalFrameDurationUs(500_000L)
+
+        // 0.0s .. 4.5s
+        for (i in 0 until 10) {
+            buffer.appendFrame(bytes = ByteArray(40) { (i + it).toByte() }, ptsUs = i * 500_000L, flags = 1)
+        }
+
+        val preRollUs = buffer.beginPinnedCapture()
+        assertEquals(3_000_000L, preRollUs)
+        assertTrue(buffer.isPinActive())
+
+        // Continue recording 5.0s .. 9.5s
+        for (i in 10 until 20) {
+            buffer.appendFrame(bytes = ByteArray(40) { (i + it).toByte() }, ptsUs = i * 500_000L, flags = 1)
+        }
+
+        val pinned = buffer.snapshotPinned()
+        assertEquals(16, pinned.size)
+        assertEquals(2_000_000L, pinned.first().ptsUs)
+        assertEquals(9_500_000L, pinned.last().ptsUs)
+        for ((offset, frame) in pinned.withIndex()) {
+            val originalIdx = 4 + offset
+            assertArrayEquals(ByteArray(40) { (originalIdx + it).toByte() }, frame.data)
+        }
+
+        // Streaming path matches the snapshot
+        var streamed = 0
+        assertEquals(16, buffer.streamPinned { _, _, _, _ -> streamed++ })
+        assertEquals(16, streamed)
+
+        // Rolling window is unaffected by the pin
+        assertEquals(6, buffer.snapshotWindow().size)
+        val stats = buffer.stats()
+        assertTrue(stats.isPinned)
+        assertEquals(8_000L, stats.pinnedDurationMs)
+        assertEquals(3_000L, stats.bufferedDurationMs)
+
+        val slabsWhilePinned = tempDir.listFiles()?.count { it.name.endsWith(".bin") } ?: 0
+        buffer.releasePin()
+        val slabsAfterRelease = tempDir.listFiles()?.count { it.name.endsWith(".bin") } ?: 0
+        assertTrue(slabsAfterRelease < slabsWhilePinned)
+        assertTrue(!buffer.isPinActive())
+        assertTrue(buffer.snapshotPinned().isEmpty())
+        assertEquals(6, buffer.snapshotWindow().size)
+    }
+
+    @Test
+    fun `pin on empty buffer starts at first appended frame`() {
+        val buffer = EncodedSlabRingBuffer(
+            slabDirectory = tempDir,
+            initialMaxDurationUs = 2_000_000L,
+            slabCapacityBytes = 96
+        )
+        buffer.setNominalFrameDurationUs(500_000L)
+        assertEquals(0L, buffer.beginPinnedCapture())
+        for (i in 0 until 12) {
+            buffer.appendFrame(bytes = ByteArray(32) { i.toByte() }, ptsUs = i * 500_000L)
+        }
+        val pinned = buffer.snapshotPinned()
+        assertEquals(12, pinned.size)
+        assertEquals(0L, pinned.first().ptsUs)
+        assertEquals(4, buffer.snapshotWindow().size)
+    }
 }

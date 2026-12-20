@@ -30,7 +30,10 @@ object RecorderRuntimeState {
         val activeChannelCount: Int = AudioQualityPreset.BALANCED.channelCount,
         val activeBitRateBps: Int = AudioQualityPreset.BALANCED.bitRateBps,
         val activePreset: AudioQualityPreset = AudioQualityPreset.BALANCED,
-        val lastErrorMessage: String? = null
+        val lastErrorMessage: String? = null,
+        val isExtendedCapture: Boolean = false,
+        val extendedClipDurationMs: Long = 0L,
+        val extendedPreRollMs: Long = 0L
     ) {
         val fillFraction: Float
             get() = if (targetLoopDurationMs <= 0L) 0f

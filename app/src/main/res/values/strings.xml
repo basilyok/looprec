@@ -6,4 +6,7 @@
     <string name="notif_channel_saved_desc">Confirmation alerts when a rolling audio loop is saved</string>
     <string name="notif_action_save">Save Loop</string>
     <string name="notif_action_stop">Stop</string>
+    <string name="notif_action_save_continue">Save &amp; Continue</string>
+    <string name="notif_action_finish_clip">Finish Clip</string>
+    <string name="notif_action_stop_save">Stop &amp; Save</string>
 </resources>

@@ -20,13 +20,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Loop
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -64,6 +72,9 @@ fun RecorderScreen(
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
     onSaveLoop: () -> Unit,
+    onSaveAndContinue: () -> Unit,
+    onFinishClip: () -> Unit,
+    onDiscardClip: () -> Unit,
     onClearBuffer: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismissError: () -> Unit,
@@ -73,6 +84,27 @@ fun RecorderScreen(
     val targetWindowShort = FormattingUtils.formatLoopWindowShort(targetSeconds)
     val bufferedClock = FormattingUtils.formatClockDuration(snapshot.bufferedDurationMs)
     val targetClock = FormattingUtils.formatClockSeconds(targetSeconds.toLong())
+    val isExtended = snapshot.isRecording && snapshot.isExtendedCapture
+    val extendedClock = FormattingUtils.formatClockDuration(snapshot.extendedClipDurationMs)
+    val preRollClock = FormattingUtils.formatClockDuration(snapshot.extendedPreRollMs)
+    var showDiscardDialog by remember { mutableStateOf(false) }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("Discard clip?") },
+            text = { Text("The extended clip ($extendedClock) will not be saved. Loop recording continues.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardDialog = false
+                    onDiscardClip()
+                }) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) { Text("Keep Recording") }
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -138,7 +170,10 @@ fun RecorderScreen(
             fillFraction = if (snapshot.isRecording) snapshot.fillFraction else 0f,
             bufferedClock = bufferedClock,
             targetClock = targetClock,
-            bufferedBytes = snapshot.bufferedBytes
+            bufferedBytes = snapshot.bufferedBytes,
+            isExtended = isExtended,
+            extendedClock = extendedClock,
+            preRollClock = preRollClock
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -265,21 +300,122 @@ fun RecorderScreen(
                 "Save Buffered ($bufferedClock)"
             }
 
-            Button(
-                onClick = onSaveLoop,
-                enabled = canSave,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp),
-                shape = RoundedCornerShape(29.dp)
-            ) {
-                Icon(imageVector = Icons.Outlined.BookmarkAdd, contentDescription = null)
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = if (snapshot.isSaving) "Saving Loop…" else saveWindowText,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+            if (isExtended) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.RadioButtonChecked,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Recording clip · $extendedClock",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = "Started with the last $preRollClock. The rolling loop keeps running underneath.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onFinishClip,
+                    enabled = !snapshot.isSaving,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    shape = RoundedCornerShape(29.dp)
+                ) {
+                    Icon(imageVector = Icons.Outlined.CheckCircle, contentDescription = null)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (snapshot.isSaving) "Saving Clip…" else "Finish & Save Clip",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedButton(
+                    onClick = { showDiscardDialog = true },
+                    enabled = !snapshot.isSaving,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(24.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Discard Clip")
+                }
+            } else {
+                Button(
+                    onClick = onSaveLoop,
+                    enabled = canSave,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    shape = RoundedCornerShape(29.dp)
+                ) {
+                    Icon(imageVector = Icons.Outlined.BookmarkAdd, contentDescription = null)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (snapshot.isSaving) "Saving Loop…" else saveWindowText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                FilledTonalButton(
+                    onClick = onSaveAndContinue,
+                    enabled = canSave,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(26.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.RadioButtonChecked,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (snapshot.isLoopFull) {
+                            "Save Last $targetWindowShort & Keep Recording"
+                        } else {
+                            "Save Buffered & Keep Recording"
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -290,7 +426,7 @@ fun RecorderScreen(
             ) {
                 OutlinedButton(
                     onClick = onClearBuffer,
-                    enabled = !snapshot.isSaving && snapshot.bufferedDurationMs > 0L,
+                    enabled = !isExtended && !snapshot.isSaving && snapshot.bufferedDurationMs > 0L,
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp),
@@ -322,7 +458,7 @@ fun RecorderScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Stop")
+                    Text(if (isExtended) "Stop & Save" else "Stop")
                 }
             }
         }
@@ -331,8 +467,10 @@ fun RecorderScreen(
 
         // Concise explanation card
         Text(
-            text = if (snapshot.isRecording) {
-                "Saving exports an instant M4A copy without interrupting the active loop. You can also tap \"Save Loop\" directly from your lock-screen notification."
+            text = if (isExtended) {
+                "Your clip keeps growing with live audio until you tap Finish. Stopping the recorder also saves it."
+            } else if (snapshot.isRecording) {
+                "\"Save & Keep Recording\" saves the buffered audio plus everything that follows until you tap Finish. Saving exports an instant M4A copy without interrupting the active loop. You can also tap \"Save Loop\" directly from your lock-screen notification."
             } else {
                 "Estimated rolling footprint: ${
                     FormattingUtils.formatByteSize(settings.qualityPreset.estimatedLoopBytes(targetSeconds))
@@ -382,7 +520,10 @@ private fun RollingLoopDial(
     fillFraction: Float,
     bufferedClock: String,
     targetClock: String,
-    bufferedBytes: Long
+    bufferedBytes: Long,
+    isExtended: Boolean = false,
+    extendedClock: String = "",
+    preRollClock: String = ""
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val activeArcColor = MaterialTheme.colorScheme.primary
@@ -443,6 +584,7 @@ private fun RollingLoopDial(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = when {
+                    isExtended -> "RECORDING CLIP"
                     !isRecording -> "READY"
                     isLoopFull -> "ROLLING LOOP"
                     else -> "FILLING BUFFER"
@@ -450,6 +592,7 @@ private fun RollingLoopDial(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = when {
+                    isExtended -> MaterialTheme.colorScheme.error
                     !isRecording -> MaterialTheme.colorScheme.onSurfaceVariant
                     isLoopFull -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.secondary
@@ -457,13 +600,13 @@ private fun RollingLoopDial(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = bufferedClock,
+                text = if (isExtended) extendedClock else bufferedClock,
                 style = MaterialTheme.typography.displaySmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = "of $targetClock window",
+                text = if (isExtended) "incl. $preRollClock pre-roll" else "of $targetClock window",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

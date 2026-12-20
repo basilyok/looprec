@@ -153,22 +153,53 @@ class LowPowerAudioEngine(
     /**
      * Exports the current rolling window to [outputFile] without interrupting audio capture.
      */
-    fun exportCurrentLoop(outputFile: File): Result<M4aLoopExporter.ExportResult> {
+    fun exportCurrentLoop(outputFile: File): Result<M4aLoopExporter.ExportResult> =
+        exportFrom(outputFile) { consumer -> ringBuffer.streamWindow(consumer) }
+
+    /**
+     * Starts an extended clip: the currently buffered window is pinned as pre-roll and every
+     * subsequent frame is retained until [finishExtendedCapture] or [cancelExtendedCapture].
+     * The rolling loop keeps running underneath. Returns the pre-roll length in µs, or null
+     * when the recorder is not running.
+     */
+    fun beginExtendedCapture(): Long? {
+        if (!running.get()) return null
+        return ringBuffer.beginPinnedCapture()
+    }
+
+    fun isExtendedCaptureActive(): Boolean = ringBuffer.isPinActive()
+
+    /**
+     * Streams pre-roll + live audio since [beginExtendedCapture] into [outputFile] and releases
+     * the pin so old slabs can be evicted again.
+     */
+    fun finishExtendedCapture(outputFile: File): Result<M4aLoopExporter.ExportResult> {
+        return try {
+            exportFrom(outputFile) { consumer -> ringBuffer.streamPinned(consumer) }
+        } finally {
+            ringBuffer.releasePin()
+        }
+    }
+
+    fun cancelExtendedCapture() {
+        ringBuffer.releasePin()
+    }
+
+    private fun exportFrom(
+        outputFile: File,
+        source: (EncodedSlabRingBuffer.FrameConsumer) -> Int
+    ): Result<M4aLoopExporter.ExportResult> {
         val config = activeConfig
             ?: return Result.failure(IllegalStateException("Recorder is not initialized."))
-        val frames = ringBuffer.snapshotWindow()
-        if (frames.isEmpty()) {
-            return Result.failure(IllegalStateException("Buffer is empty. Record for at least a second first."))
-        }
         return runCatching {
             M4aLoopExporter.exportToM4a(
-                frames = frames,
                 outputFile = outputFile,
                 sampleRateHz = config.sampleRateHz,
                 channelCount = config.channelCount,
                 bitRateBps = config.bitRateBps,
                 csd0Bytes = codecCsd0,
-                nominalFrameDurationUs = config.nominalFrameDurationUs
+                nominalFrameDurationUs = config.nominalFrameDurationUs,
+                frameSource = source
             )
         }
     }
