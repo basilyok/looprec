@@ -8,9 +8,11 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.padding
@@ -40,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -51,13 +54,19 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.basilyok.looprec.model.SavedClip
+import com.basilyok.looprec.model.TranscriptExportFormat
 import com.basilyok.looprec.service.RecorderRuntimeState
+import com.basilyok.looprec.sync.DriveAuthOutcome
 import com.basilyok.looprec.ui.MainViewModel
+import com.basilyok.looprec.ui.screens.ClipDetailScreen
 import com.basilyok.looprec.ui.screens.RecorderScreen
 import com.basilyok.looprec.ui.screens.SavedClipsScreen
 import com.basilyok.looprec.ui.screens.SettingsScreen
 import com.basilyok.looprec.ui.theme.LoopRecTheme
 import com.basilyok.looprec.util.FormattingUtils
+import com.basilyok.looprec.util.TranscriptFormatter
+import com.basilyok.looprec.voiceprint.VoiceprintModelManager
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -88,13 +97,24 @@ private enum class AppTab(val label: String) {
 private fun LoopRecApp(viewModel: MainViewModel) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val snapshot by viewModel.recorderSnapshot.collectAsStateWithLifecycle()
     val savedClips by viewModel.savedClips.collectAsStateWithLifecycle()
+    val searchHits by viewModel.searchHits.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val credentialsSummary by viewModel.credentialsSummary.collectAsStateWithLifecycle()
+    val knownSpeakers by viewModel.knownSpeakers.collectAsStateWithLifecycle()
+    val voiceprintModelState by viewModel.voiceprintModelState.collectAsStateWithLifecycle()
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val downloadingClipIds by viewModel.downloadingClipIds.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.RECORDER) }
+    var selectedClipId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingInitialSeekMs by remember { mutableStateOf<Long?>(null) }
+
     var hasMicPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(
@@ -104,10 +124,11 @@ private fun LoopRecApp(viewModel: MainViewModel) {
         )
     }
     var clipPendingDocumentExport by remember { mutableStateOf<SavedClip?>(null) }
+    var transcriptPendingExport by remember { mutableStateOf<Pair<SavedClip, TranscriptExportFormat>?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Inform the foreground service when UI enters/leaves screen so background ticks drop to 0 Hz
+    // Inform foreground service when UI enters/leaves screen & trigger debounced pull sync on open
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -117,6 +138,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                         context,
                         Manifest.permission.RECORD_AUDIO
                     ) == PackageManager.PERMISSION_GRANTED
+                    viewModel.onAppForegrounded()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     RecorderRuntimeState.setUiVisible(false)
@@ -144,9 +166,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
         if (micGranted) {
             viewModel.startLoopRecording()
         } else {
-            RecorderRuntimeState.emitEvent(
-                RecorderRuntimeState.Event.Message("Microphone permission is needed to start loop recording.")
-            )
+            viewModel.emitMessage("Microphone permission is needed to start loop recording.")
         }
     }
 
@@ -157,6 +177,52 @@ private fun LoopRecApp(viewModel: MainViewModel) {
         clipPendingDocumentExport = null
         if (destinationUri != null && clip != null) {
             viewModel.exportClipToUri(clip, destinationUri)
+        }
+    }
+
+    val exportTranscriptLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { destinationUri ->
+        val pending = transcriptPendingExport
+        transcriptPendingExport = null
+        if (destinationUri != null && pending != null) {
+            viewModel.exportTranscriptToUri(pending.first, pending.second, destinationUri)
+        }
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.onSafFolderPicked(treeUri)
+        }
+    }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onGoogleDriveConsentResult(result.data)
+    }
+
+    val launchDriveConnect: () -> Unit = {
+        scope.launch {
+            when (val outcome = viewModel.beginGoogleDriveConnect()) {
+                is DriveAuthOutcome.Authorized -> viewModel.onDriveAuthorizedToken(outcome.accessToken)
+                is DriveAuthOutcome.NeedsResolution -> {
+                    runCatching {
+                        driveConsentLauncher.launch(
+                            IntentSenderRequest.Builder(outcome.pendingIntent.intentSender).build()
+                        )
+                    }.onFailure { err ->
+                        viewModel.emitMessage(err.message ?: "Unable to launch Google consent prompt.")
+                    }
+                }
+                is DriveAuthOutcome.LaunchBrowserOAuth -> {
+                    runCatching { context.startActivity(outcome.browserIntent) }
+                        .onFailure { viewModel.emitMessage("Could not open browser for Google sign-in.") }
+                }
+                is DriveAuthOutcome.Failed -> viewModel.emitMessage(outcome.message)
+            }
         }
     }
 
@@ -172,6 +238,8 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                     )
                     if (res == SnackbarResult.ActionPerformed) {
                         currentTab = AppTab.SAVED
+                        selectedClipId = event.clip.id
+                        pendingInitialSeekMs = null
                     }
                 }
                 is RecorderRuntimeState.Event.Message -> {
@@ -182,6 +250,71 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                 }
             }
         }
+    }
+
+    val selectedClip = selectedClipId?.let { id -> savedClips.firstOrNull { it.id == id } }
+    if (selectedClip != null) {
+        BackHandler {
+            selectedClipId = null
+            pendingInitialSeekMs = null
+        }
+        ClipDetailScreen(
+            clip = selectedClip,
+            playbackState = playbackState,
+            knownSpeakers = knownSpeakers,
+            recentSpeakerNames = settings.recentSpeakerNames,
+            voiceprintModelReady = voiceprintModelState is VoiceprintModelManager.ModelState.Ready,
+            hasActiveApiKey = credentialsSummary.hasKey(settings.transcriptionProvider),
+            isDownloadingAudio = selectedClip.id in downloadingClipIds,
+            initialSeekMs = pendingInitialSeekMs,
+            onBack = {
+                selectedClipId = null
+                pendingInitialSeekMs = null
+            },
+            onTogglePlay = { seekMs ->
+                viewModel.togglePlayClip(selectedClip, seekMs)
+                pendingInitialSeekMs = null
+            },
+            onSeekMs = viewModel::seekPlaybackMs,
+            onSeekDeltaMs = viewModel::seekPlaybackDeltaMs,
+            onSeekFraction = viewModel::seekPlayback,
+            onChangeSpeed = viewModel::setPlaybackSpeed,
+            onDownloadAudio = { viewModel.downloadRemoteAudio(selectedClip) },
+            onRemoveLocalAudio = { viewModel.removeLocalAudioOnly(selectedClip) },
+            onRenameClip = { newName -> viewModel.renameClip(selectedClip, newName) },
+            onDeleteLocalOnly = { viewModel.deleteClipLocalOnly(selectedClip) },
+            onDeleteEverywhere = { viewModel.deleteClipEverywhere(selectedClip) },
+            onTranscribeNow = { viewModel.transcribeClip(selectedClip) },
+            onOpenSettings = {
+                selectedClipId = null
+                pendingInitialSeekMs = null
+                currentTab = AppTab.SETTINGS
+            },
+            onShareAudio = {
+                runCatching { context.startActivity(viewModel.buildShareIntent(selectedClip)) }
+            },
+            onShareTranscript = { fmt ->
+                runCatching { context.startActivity(viewModel.buildTranscriptShareIntent(selectedClip, fmt)) }
+            },
+            onExportTranscript = { fmt ->
+                transcriptPendingExport = selectedClip to fmt
+                val safeName = TranscriptFormatter.sanitizeExportFileName(selectedClip.displayName, selectedClip.id)
+                exportTranscriptLauncher.launch("$safeName.${fmt.extension}")
+            },
+            onRenameSpeaker = { spkId, newName, remember ->
+                viewModel.renameSpeaker(selectedClip, spkId, newName, remember)
+            },
+            onReassignSegmentSpeaker = { segId, targetSpkId, newName ->
+                viewModel.reassignSegmentSpeaker(selectedClip, segId, targetSpkId, newName)
+            },
+            onEditSegmentText = { segId, newText ->
+                viewModel.editSegmentText(selectedClip, segId, newText)
+            },
+            onAcceptSuggestion = { spkId -> viewModel.acceptSpeakerSuggestion(selectedClip, spkId) },
+            onDismissSuggestion = { spkId -> viewModel.dismissSpeakerSuggestion(selectedClip, spkId) },
+            onNotify = viewModel::emitMessage
+        )
+        return
     }
 
     Scaffold(
@@ -207,11 +340,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                     onClick = { currentTab = AppTab.RECORDER },
                     icon = {
                         Icon(
-                            imageVector = if (currentTab == AppTab.RECORDER) {
-                                Icons.Filled.Mic
-                            } else {
-                                Icons.Outlined.Mic
-                            },
+                            imageVector = if (currentTab == AppTab.RECORDER) Icons.Filled.Mic else Icons.Outlined.Mic,
                             contentDescription = AppTab.RECORDER.label
                         )
                     },
@@ -230,11 +359,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                             }
                         ) {
                             Icon(
-                                imageVector = if (currentTab == AppTab.SAVED) {
-                                    Icons.Filled.AudioFile
-                                } else {
-                                    Icons.Outlined.AudioFile
-                                },
+                                imageVector = if (currentTab == AppTab.SAVED) Icons.Filled.AudioFile else Icons.Outlined.AudioFile,
                                 contentDescription = AppTab.SAVED.label
                             )
                         }
@@ -247,11 +372,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                     onClick = { currentTab = AppTab.SETTINGS },
                     icon = {
                         Icon(
-                            imageVector = if (currentTab == AppTab.SETTINGS) {
-                                Icons.Filled.Settings
-                            } else {
-                                Icons.Outlined.Settings
-                            },
+                            imageVector = if (currentTab == AppTab.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
                             contentDescription = AppTab.SETTINGS.label
                         )
                     },
@@ -306,25 +427,35 @@ private fun LoopRecApp(viewModel: MainViewModel) {
 
             AppTab.SAVED -> {
                 SavedClipsScreen(
-                    clips = savedClips,
+                    searchHits = searchHits,
+                    totalClipCount = savedClips.size,
+                    searchQuery = searchQuery,
                     playbackState = playbackState,
-                    onTogglePlay = viewModel::togglePlayClip,
+                    syncStatus = syncStatus,
+                    syncEnabled = settings.googleDriveSyncEnabled || settings.safSyncEnabled,
+                    downloadingClipIds = downloadingClipIds,
+                    onSearchQueryChange = viewModel::setSearchQuery,
+                    onPullSync = viewModel::syncNow,
+                    onReconnectDrive = launchDriveConnect,
+                    onOpenClip = { clip, jumpMs ->
+                        selectedClipId = clip.id
+                        pendingInitialSeekMs = jumpMs
+                    },
+                    onTogglePlay = { clip -> viewModel.togglePlayClip(clip) },
                     onSeek = viewModel::seekPlayback,
+                    onDownloadAudio = viewModel::downloadRemoteAudio,
+                    onRemoveLocalAudio = viewModel::removeLocalAudioOnly,
                     onShare = { clip ->
-                        runCatching {
-                            context.startActivity(viewModel.buildShareIntent(clip))
-                        }
+                        runCatching { context.startActivity(viewModel.buildShareIntent(clip)) }
                     },
                     onSaveToDevice = { clip ->
                         clipPendingDocumentExport = clip
-                        val safeName = clip.displayName
-                            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
-                            .trim()
-                            .ifEmpty { clip.id }
+                        val safeName = TranscriptFormatter.sanitizeExportFileName(clip.displayName, clip.id)
                         exportDocumentLauncher.launch("$safeName.m4a")
                     },
                     onRename = viewModel::renameClip,
-                    onDelete = viewModel::deleteClip,
+                    onDeleteLocalOnly = viewModel::deleteClipLocalOnly,
+                    onDeleteEverywhere = viewModel::deleteClipEverywhere,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -333,6 +464,10 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                 SettingsScreen(
                     settings = settings,
                     isRecording = snapshot.isRecording,
+                    credentialsSummary = credentialsSummary,
+                    voiceprintModelState = voiceprintModelState,
+                    knownSpeakers = knownSpeakers,
+                    syncStatus = syncStatus,
                     onLoopDurationChanged = viewModel::setLoopDurationSeconds,
                     onQualityPresetChanged = viewModel::setQualityPreset,
                     onEcoCoalescedChanged = viewModel::setEcoCoalescedReads,
@@ -340,6 +475,30 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                     onAutoStopLowBatteryChanged = viewModel::setAutoStopOnLowBattery,
                     onAutoSaveLowBatteryChanged = viewModel::setAutoSaveOnLowBatteryStop,
                     onOledPureBlackChanged = viewModel::setOledPureBlackDark,
+                    onTranscriptionEnabledChanged = viewModel::setTranscriptionEnabled,
+                    onAutoTranscribeChanged = viewModel::setAutoTranscribeOnSave,
+                    onTranscriptionProviderChanged = viewModel::setTranscriptionProvider,
+                    onSaveApiKey = viewModel::saveApiKey,
+                    onLanguageCodeChanged = viewModel::setTranscriptionLanguageCode,
+                    onAiSummaryEnabledChanged = viewModel::setAiSummaryEnabled,
+                    onSummaryProviderChanged = viewModel::setSummaryProvider,
+                    onVoiceprintsEnabledChanged = viewModel::setSpeakerVoiceprintsEnabled,
+                    onDownloadVoiceModel = viewModel::downloadVoiceprintModel,
+                    onDeleteVoiceModel = viewModel::deleteVoiceprintModel,
+                    onRenameKnownSpeaker = viewModel::renameKnownSpeaker,
+                    onDeleteKnownSpeaker = viewModel::deleteKnownSpeaker,
+                    onTranscribeAllPending = viewModel::transcribeAllUntranscribed,
+                    onWifiOnlyChanged = viewModel::setWifiOnlyCloudJobs,
+                    onRequireChargingChanged = viewModel::setRequireChargingForCloudJobs,
+                    onConnectGoogleDrive = launchDriveConnect,
+                    onDisconnectGoogleDrive = viewModel::disconnectGoogleDrive,
+                    onGoogleDriveSyncToggle = viewModel::setGoogleDriveSyncEnabled,
+                    onCustomOAuthClientIdChanged = viewModel::setCustomOAuthClientId,
+                    onPickSafFolder = { safFolderLauncher.launch(null) },
+                    onClearSafFolder = viewModel::clearSafFolder,
+                    onSafSyncToggle = viewModel::setSafSyncEnabled,
+                    onSyncNow = viewModel::syncNow,
+                    onFreeUpBackedUpAudio = viewModel::freeUpAllBackedUpAudio,
                     onOpenSystemAppBatterySettings = {
                         val detailsIntent = Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -347,6 +506,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                         )
                         runCatching { context.startActivity(detailsIntent) }
                     },
+                    onNotify = viewModel::emitMessage,
                     modifier = Modifier.padding(innerPadding)
                 )
             }

@@ -2,7 +2,17 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
+
+val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
+    ?.takeIf { it.isNotBlank() }
+    ?: "/home/antigravity/keystore/looprec-release.jks"
+val releaseKeystoreFile = file(releaseKeystorePath)
+val releaseStorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS").orEmpty().ifBlank { "looprec" }
+val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD").orEmpty().ifBlank { releaseStorePassword }
+val hasReleaseSigning = releaseKeystoreFile.exists() && releaseStorePassword.isNotBlank()
 
 android {
     namespace = "com.basilyok.looprec"
@@ -12,12 +22,32 @@ android {
         applicationId = "com.basilyok.looprec"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
+        val googleOAuthClientId = System.getenv("GOOGLE_OAUTH_CLIENT_ID").orEmpty()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"$googleOAuthClientId\"")
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
@@ -25,9 +55,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Signed by default so the shrunk release APK can be sideloaded directly;
-            // replace with a production keystore signingConfig before Play Store publishing.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -62,6 +94,10 @@ android {
         abortOnError = true
         checkReleaseBuilds = false
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -80,10 +116,18 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
 
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.documentfile)
+    implementation(libs.play.services.auth)
+    implementation(libs.onnxruntime.android)
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.play.services)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

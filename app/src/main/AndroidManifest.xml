@@ -5,13 +5,17 @@
         android:name="android.hardware.microphone"
         android:required="true" />
 
-    <!-- Audio capture and low-power foreground microphone service permissions.
-         Notice INTERNET is intentionally omitted: zero background radio usage and 100% local privacy. -->
+    <!-- Audio capture and low-power foreground microphone service permissions. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Network permissions used ONLY for opt-in post-save transcription, speaker model download,
+         and cloud backup/sync via WorkManager. Continuous 24/7 loop recording stays 100% local. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:name=".LoopRecApplication"
@@ -30,6 +34,22 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Redirect handler for optional custom Google OAuth PKCE flow. -->
+        <activity
+            android:name=".sync.OAuthRedirectActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="com.basilyok.looprec"
+                    android:host="oauth2redirect" />
             </intent-filter>
         </activity>
 

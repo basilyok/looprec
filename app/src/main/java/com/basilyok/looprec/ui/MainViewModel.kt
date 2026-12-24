@@ -3,19 +3,35 @@ package com.basilyok.looprec.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.basilyok.looprec.LoopRecApplication
 import com.basilyok.looprec.audio.ClipPlaybackController
+import com.basilyok.looprec.data.CredentialsSummary
 import com.basilyok.looprec.model.AudioQualityPreset
+import com.basilyok.looprec.model.ClipSearchHit
+import com.basilyok.looprec.model.KnownSpeakerProfile
 import com.basilyok.looprec.model.LoopSettings
 import com.basilyok.looprec.model.SavedClip
+import com.basilyok.looprec.model.SummaryProvider
+import com.basilyok.looprec.model.TranscriptExportFormat
+import com.basilyok.looprec.model.TranscriptionProvider
+import com.basilyok.looprec.model.TranscriptionStatus
 import com.basilyok.looprec.service.LoopRecordingService
 import com.basilyok.looprec.service.RecorderRuntimeState
+import com.basilyok.looprec.sync.DriveAuthOutcome
+import com.basilyok.looprec.sync.SyncUiStatus
+import com.basilyok.looprec.util.FormattingUtils
+import com.basilyok.looprec.voiceprint.VoiceprintModelManager
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -23,6 +39,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as LoopRecApplication
     private val settingsRepository = app.settingsRepository
     private val savedClipsRepository = app.savedClipsRepository
+    private val credentialsStore = app.secureCredentialsStore
+    private val knownSpeakersRepository = app.knownSpeakersRepository
+    private val voiceprintModelManager = app.voiceprintModelManager
+    private val voiceprintEngine = app.speakerVoiceprintEngine
+    private val driveAuthManager = app.googleDriveAuthManager
+    private val syncEngine = app.syncEngine
+    private val scheduler = app.cloudWorkScheduler
     private val playbackController = ClipPlaybackController(viewModelScope)
 
     val settings: StateFlow<LoopSettings> = settingsRepository.settingsFlow.stateIn(
@@ -35,141 +58,453 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val events: SharedFlow<RecorderRuntimeState.Event> = RecorderRuntimeState.events
     val savedClips: StateFlow<List<SavedClip>> = savedClipsRepository.clipsFlow
     val playbackState: StateFlow<ClipPlaybackController.PlaybackState> = playbackController.state
+    val credentialsSummary: StateFlow<CredentialsSummary> = credentialsStore.credentialsFlow
+    val knownSpeakers: StateFlow<List<KnownSpeakerProfile>> = knownSpeakersRepository.profilesFlow
+    val voiceprintModelState: StateFlow<VoiceprintModelManager.ModelState> = voiceprintModelManager.state
+    val syncStatus: StateFlow<SyncUiStatus> = syncEngine.status
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    val searchHits: StateFlow<List<ClipSearchHit>> = combine(savedClips, _searchQuery) { clips, q ->
+        savedClipsRepository.searchClips(q, clips)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = emptyList()
+    )
+
+    private val _downloadingClipIds = MutableStateFlow<Set<String>>(emptySet())
+    val downloadingClipIds: StateFlow<Set<String>> = _downloadingClipIds.asStateFlow()
+
+    private var lastForegroundPullMs: Long = 0L
 
     init {
         viewModelScope.launch {
             savedClipsRepository.refresh()
         }
+        driveAuthManager.setPkceCompletionListener { res ->
+            viewModelScope.launch {
+                res.fold(
+                    onSuccess = { token -> finishDriveConnected(token) },
+                    onFailure = { err -> emitMessage(err.message ?: "Google Drive sign-in failed.") }
+                )
+            }
+        }
     }
 
+    fun onAppForegrounded() {
+        val now = System.currentTimeMillis()
+        if (now - lastForegroundPullMs < 60_000L) return
+        val s = settings.value
+        if (s.googleDriveSyncEnabled || (s.safSyncEnabled && s.safTreeUri.isNotBlank())) {
+            lastForegroundPullMs = now
+            scheduler.enqueuePullAll()
+        }
+    }
+
+    // ---- Loop recorder controls ----
     fun startLoopRecording() {
         RecorderRuntimeState.clearError()
         LoopRecordingService.startRecording(app)
     }
 
-    fun stopLoopRecording() {
-        LoopRecordingService.stopRecording(app)
+    fun stopLoopRecording() = LoopRecordingService.stopRecording(app)
+    fun saveCurrentLoop() = LoopRecordingService.saveCurrentLoop(app)
+    fun saveAndKeepRecording() = LoopRecordingService.startExtendedClip(app)
+    fun finishExtendedClip() = LoopRecordingService.finishExtendedClip(app)
+    fun discardExtendedClip() = LoopRecordingService.discardExtendedClip(app)
+    fun clearLoopBuffer() = LoopRecordingService.clearBuffer(app)
+    fun dismissError() = RecorderRuntimeState.clearError()
+
+    // ---- Loop & battery settings ----
+    fun setLoopDurationSeconds(seconds: Int) = viewModelScope.launch {
+        settingsRepository.setLoopDurationSeconds(seconds)
     }
 
-    fun saveCurrentLoop() {
-        LoopRecordingService.saveCurrentLoop(app)
+    fun setQualityPreset(preset: AudioQualityPreset) = viewModelScope.launch {
+        settingsRepository.setQualityPreset(preset)
     }
 
-    fun saveAndKeepRecording() {
-        LoopRecordingService.startExtendedClip(app)
+    fun setEcoCoalescedReads(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setEcoCoalescedReads(enabled)
     }
 
-    fun finishExtendedClip() {
-        LoopRecordingService.finishExtendedClip(app)
+    fun setShowLiveLevelMeter(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setShowLiveLevelMeter(enabled)
     }
 
-    fun discardExtendedClip() {
-        LoopRecordingService.discardExtendedClip(app)
+    fun setAutoStopOnLowBattery(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAutoStopOnLowBattery(enabled)
     }
 
-    fun clearLoopBuffer() {
-        LoopRecordingService.clearBuffer(app)
+    fun setAutoSaveOnLowBatteryStop(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAutoSaveOnLowBatteryStop(enabled)
     }
 
-    fun dismissError() {
-        RecorderRuntimeState.clearError()
+    fun setOledPureBlackDark(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setOledPureBlackDark(enabled)
     }
 
-    fun setLoopDurationSeconds(seconds: Int) {
+    // ---- Transcription, AI summary & voiceprint settings ----
+    fun setTranscriptionEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setTranscriptionEnabled(enabled)
+    }
+
+    fun setAutoTranscribeOnSave(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAutoTranscribeOnSave(enabled)
+    }
+
+    fun setTranscriptionProvider(provider: TranscriptionProvider) = viewModelScope.launch {
+        settingsRepository.setTranscriptionProvider(provider)
+    }
+
+    fun saveApiKey(provider: TranscriptionProvider, rawKey: String) {
+        credentialsStore.setApiKey(provider, rawKey)
+        if (rawKey.isBlank()) {
+            emitMessage("Cleared ${provider.title} API key.")
+        } else {
+            emitMessage("Saved encrypted ${provider.title} API key.")
+        }
+    }
+
+    fun setTranscriptionLanguageCode(code: String) = viewModelScope.launch {
+        settingsRepository.setTranscriptionLanguageCode(code)
+    }
+
+    fun setAiSummaryEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAiSummaryEnabled(enabled)
+    }
+
+    fun setSummaryProvider(provider: SummaryProvider) = viewModelScope.launch {
+        settingsRepository.setSummaryProvider(provider)
+    }
+
+    fun setSpeakerVoiceprintsEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setSpeakerVoiceprintsEnabled(enabled)
+    }
+
+    fun downloadVoiceprintModel() = viewModelScope.launch {
+        val res = voiceprintModelManager.downloadModel()
+        res.fold(
+            onSuccess = { emitMessage("Voice recognition model downloaded and verified.") },
+            onFailure = { err -> emitMessage(err.message ?: "Voice model download failed.") }
+        )
+    }
+
+    fun deleteVoiceprintModel() {
+        voiceprintModelManager.deleteModel()
+        emitMessage("Removed on-device voice model.")
+    }
+
+    fun renameKnownSpeaker(profileId: String, newName: String) = viewModelScope.launch {
+        knownSpeakersRepository.renameSpeaker(profileId, newName)
+        scheduler.enqueuePushSpeakers()
+    }
+
+    fun deleteKnownSpeaker(profileId: String) = viewModelScope.launch {
+        knownSpeakersRepository.deleteSpeaker(profileId)
+        scheduler.enqueuePushSpeakers()
+    }
+
+    fun transcribeClip(clip: SavedClip) {
+        val provider = settings.value.transcriptionProvider
+        if (credentialsStore.getApiKey(provider).isBlank()) {
+            emitMessage("Add your ${provider.title} API key in Settings first.")
+            return
+        }
         viewModelScope.launch {
-            settingsRepository.setLoopDurationSeconds(seconds)
+            savedClipsRepository.updateTranscriptionStatus(clip.id, TranscriptionStatus.PENDING, null)
+            scheduler.enqueueTranscription(clip.id)
+            emitMessage("Queued \"${clip.displayName}\" for transcription.")
         }
     }
 
-    fun setQualityPreset(preset: AudioQualityPreset) {
+    fun transcribeAllUntranscribed() {
+        val provider = settings.value.transcriptionProvider
+        if (credentialsStore.getApiKey(provider).isBlank()) {
+            emitMessage("Add your ${provider.title} API key in Settings first.")
+            return
+        }
+        val pending = savedClips.value.filter {
+            it.hasLocalAudio &&
+                (it.transcriptionStatus == TranscriptionStatus.NONE ||
+                    it.transcriptionStatus == TranscriptionStatus.FAILED)
+        }
+        if (pending.isEmpty()) {
+            emitMessage("All local clips are already transcribed or queued.")
+            return
+        }
         viewModelScope.launch {
-            settingsRepository.setQualityPreset(preset)
+            pending.forEach { clip ->
+                savedClipsRepository.updateTranscriptionStatus(clip.id, TranscriptionStatus.PENDING, null)
+                scheduler.enqueueTranscription(clip.id)
+            }
+            emitMessage("Queued ${pending.size} ${if (pending.size == 1) "clip" else "clips"} for transcription.")
         }
     }
 
-    fun setEcoCoalescedReads(enabled: Boolean) {
+    // ---- Cloud sync & network settings ----
+    fun setWifiOnlyCloudJobs(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setWifiOnlyCloudJobs(enabled)
+    }
+
+    fun setRequireChargingForCloudJobs(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setRequireChargingForCloudJobs(enabled)
+    }
+
+    fun setGoogleDriveSyncEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setGoogleDriveSyncEnabled(enabled)
+        if (enabled) scheduler.enqueuePullAll(expeditedIfPossible = true)
+    }
+
+    fun setCustomOAuthClientId(clientId: String) = viewModelScope.launch {
+        settingsRepository.setCustomGoogleOAuthClientId(clientId)
+        emitMessage("Saved OAuth Client ID override.")
+    }
+
+    suspend fun beginGoogleDriveConnect(): DriveAuthOutcome = driveAuthManager.requestInteractiveConsent()
+
+    fun onGoogleDriveConsentResult(intent: Intent?) {
+        when (val outcome = driveAuthManager.handleConsentResult(intent)) {
+            is DriveAuthOutcome.Authorized -> viewModelScope.launch {
+                finishDriveConnected(outcome.accessToken)
+            }
+            is DriveAuthOutcome.Failed -> emitMessage(outcome.message)
+            else -> Unit
+        }
+    }
+
+    fun onDriveAuthorizedToken(token: String) = viewModelScope.launch {
+        finishDriveConnected(token)
+    }
+
+    private suspend fun finishDriveConnected(accessToken: String) {
+        val email = driveAuthManager.fetchAccountEmail(accessToken).orEmpty()
+        settingsRepository.setGoogleDriveAccountEmail(email)
+        settingsRepository.setGoogleDriveSyncEnabled(true)
+        emitMessage(
+            if (email.isNotBlank()) "Connected Google Drive ($email)." else "Connected Google Drive."
+        )
+        scheduler.enqueuePullAll(expeditedIfPossible = true)
+    }
+
+    fun disconnectGoogleDrive() = viewModelScope.launch {
+        driveAuthManager.disconnect()
+        emitMessage("Disconnected Google Drive.")
+    }
+
+    fun onSafFolderPicked(treeUri: Uri) = viewModelScope.launch {
+        runCatching {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            app.contentResolver.takePersistableUriPermission(treeUri, flags)
+            val doc = DocumentFile.fromTreeUri(app, treeUri)
+            val label = doc?.name?.takeIf { it.isNotBlank() } ?: "Backup Folder"
+            settingsRepository.setSafSync(enabled = true, treeUri = treeUri.toString(), displayName = label)
+            emitMessage("Sync folder enabled: $label")
+            scheduler.enqueuePullAll()
+        }.onFailure { err ->
+            emitMessage(err.message ?: "Could not access selected folder.")
+        }
+    }
+
+    fun setSafSyncEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setSafSyncEnabled(enabled)
+        if (enabled) scheduler.enqueuePullAll()
+    }
+
+    fun clearSafFolder() = viewModelScope.launch {
+        settingsRepository.setSafSync(enabled = false, treeUri = "", displayName = "")
+        emitMessage("Removed local sync folder.")
+    }
+
+    fun syncNow() {
+        lastForegroundPullMs = System.currentTimeMillis()
         viewModelScope.launch {
-            settingsRepository.setEcoCoalescedReads(enabled)
+            val res = syncEngine.syncAll()
+            res.fold(
+                onSuccess = { emitMessage("Cloud sync complete.") },
+                onFailure = { err -> emitMessage(err.message ?: "Sync failed.") }
+            )
         }
     }
 
-    fun setShowLiveLevelMeter(enabled: Boolean) {
+    fun downloadRemoteAudio(clip: SavedClip) {
+        if (clip.id in _downloadingClipIds.value) return
+        _downloadingClipIds.update { it + clip.id }
         viewModelScope.launch {
-            settingsRepository.setShowLiveLevelMeter(enabled)
+            try {
+                val res = syncEngine.downloadRemoteAudio(clip.id)
+                res.fold(
+                    onSuccess = { emitMessage("Downloaded \"${clip.displayName}\".") },
+                    onFailure = { err -> emitMessage(err.message ?: "Failed to download audio.") }
+                )
+            } finally {
+                _downloadingClipIds.update { it - clip.id }
+            }
         }
     }
 
-    fun setAutoStopOnLowBattery(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.setAutoStopOnLowBattery(enabled)
-        }
-    }
-
-    fun setAutoSaveOnLowBatteryStop(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.setAutoSaveOnLowBatteryStop(enabled)
-        }
-    }
-
-    fun setOledPureBlackDark(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.setOledPureBlackDark(enabled)
-        }
-    }
-
-    fun togglePlayClip(clip: SavedClip) {
-        playbackController.togglePlayPause(clip) { errorMsg ->
-            RecorderRuntimeState.emitEvent(RecorderRuntimeState.Event.Message(errorMsg))
-        }
-    }
-
-    fun seekPlayback(fraction: Float) {
-        playbackController.seekToFraction(fraction)
-    }
-
-    fun stopPlayback() {
-        playbackController.stopAndRelease()
-    }
-
-    fun renameClip(clip: SavedClip, newName: String) {
-        viewModelScope.launch {
-            savedClipsRepository.renameClip(clip.id, newName)
-        }
-    }
-
-    fun deleteClip(clip: SavedClip) {
+    fun removeLocalAudioOnly(clip: SavedClip) {
         playbackController.stopIfPlayingClip(clip.id)
         viewModelScope.launch {
-            savedClipsRepository.deleteClip(clip.id)
-            RecorderRuntimeState.emitEvent(
-                RecorderRuntimeState.Event.Message("Deleted \"${clip.displayName}\".")
-            )
+            val freed = savedClipsRepository.removeLocalAudioOnly(clip.id)
+            if (freed > 0L) {
+                emitMessage("Freed ${FormattingUtils.formatByteSize(freed)} (copy remains in cloud).")
+            } else {
+                emitMessage("Back up this clip to cloud before removing the local copy.")
+            }
         }
     }
 
-    fun exportClipToUri(clip: SavedClip, destinationUri: Uri) {
+    fun freeUpAllBackedUpAudio() {
+        playbackController.stopAndRelease()
         viewModelScope.launch {
-            val result = savedClipsRepository.exportClipToUri(clip, destinationUri)
-            result.fold(
-                onSuccess = {
-                    RecorderRuntimeState.emitEvent(
-                        RecorderRuntimeState.Event.Message("Exported \"${clip.displayName}\" to device storage.")
-                    )
-                },
-                onFailure = { err ->
-                    RecorderRuntimeState.emitEvent(
-                        RecorderRuntimeState.Event.Message(err.message ?: "Failed to export file.")
-                    )
-                }
+            val freed = savedClipsRepository.freeUpAllBackedUpAudio()
+            if (freed > 0L) {
+                emitMessage("Freed ${FormattingUtils.formatByteSize(freed)} of backed-up audio.")
+            } else {
+                emitMessage("No backed-up local audio files to free.")
+            }
+        }
+    }
+
+    // ---- Search ----
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    // ---- Playback ----
+    fun togglePlayClip(clip: SavedClip, initialSeekMs: Long? = null) {
+        playbackController.togglePlayPause(clip, initialSeekMs) { errorMsg ->
+            emitMessage(errorMsg)
+        }
+    }
+
+    fun seekPlayback(fraction: Float) = playbackController.seekToFraction(fraction)
+    fun seekPlaybackMs(positionMs: Long) = playbackController.seekToMs(positionMs)
+    fun seekPlaybackDeltaMs(deltaMs: Long) = playbackController.seekByDeltaMs(deltaMs)
+    fun setPlaybackSpeed(speed: Float) = playbackController.setPlaybackSpeed(speed)
+    fun stopPlayback() = playbackController.stopAndRelease()
+
+    // ---- Clip & transcript editing ----
+    fun renameClip(clip: SavedClip, newName: String) = viewModelScope.launch {
+        savedClipsRepository.renameClip(clip.id, newName)
+        scheduler.enqueuePushClip(clip.id)
+    }
+
+    fun deleteClipLocalOnly(clip: SavedClip) {
+        playbackController.stopIfPlayingClip(clip.id)
+        viewModelScope.launch {
+            savedClipsRepository.deleteClipLocallyOnly(clip.id)
+            emitMessage(
+                if (clip.isCloudBackedUp) "Removed from this device (cloud backup kept)."
+                else "Deleted \"${clip.displayName}\"."
             )
         }
     }
 
-    fun buildShareIntent(clip: SavedClip): Intent {
-        return savedClipsRepository.createShareIntent(clip)
+    fun deleteClipEverywhere(clip: SavedClip) {
+        playbackController.stopIfPlayingClip(clip.id)
+        viewModelScope.launch {
+            savedClipsRepository.markClipDeletedEverywhere(clip.id)
+            scheduler.enqueuePushClip(clip.id)
+            emitMessage("Deleting \"${clip.displayName}\" everywhere.")
+        }
+    }
+
+    fun renameSpeaker(
+        clip: SavedClip,
+        speakerId: String,
+        newName: String,
+        rememberVoiceprint: Boolean
+    ) = viewModelScope.launch {
+        var enrolledProfileId: String? = null
+        val transcript = clip.transcript
+        if (rememberVoiceprint && transcript != null && clip.hasLocalAudio && voiceprintModelManager.isReady()) {
+            val profile = voiceprintEngine.enrollSpeakerFromClip(
+                audioFile = clip.file,
+                transcript = transcript,
+                speakerId = speakerId,
+                name = newName,
+                knownRepo = knownSpeakersRepository
+            )
+            if (profile != null) {
+                enrolledProfileId = profile.id
+                scheduler.enqueuePushSpeakers()
+                emitMessage("Remembered ${profile.name}'s voice for future recordings.")
+            }
+        }
+        savedClipsRepository.renameSpeakerInClip(
+            clipId = clip.id,
+            speakerId = speakerId,
+            newName = newName,
+            profileId = enrolledProfileId
+        )
+        settingsRepository.recordRecentSpeakerName(newName)
+        scheduler.enqueuePushClip(clip.id)
+    }
+
+    fun reassignSegmentSpeaker(
+        clip: SavedClip,
+        segmentId: String,
+        targetSpeakerId: String,
+        newSpeakerDisplayName: String?
+    ) = viewModelScope.launch {
+        savedClipsRepository.reassignSegmentSpeaker(
+            clipId = clip.id,
+            segmentId = segmentId,
+            targetSpeakerId = targetSpeakerId,
+            newSpeakerDisplayName = newSpeakerDisplayName
+        )
+        scheduler.enqueuePushClip(clip.id)
+    }
+
+    fun editSegmentText(clip: SavedClip, segmentId: String, newText: String) = viewModelScope.launch {
+        savedClipsRepository.editSegmentText(clip.id, segmentId, newText)
+        scheduler.enqueuePushClip(clip.id)
+    }
+
+    fun acceptSpeakerSuggestion(clip: SavedClip, speakerId: String) = viewModelScope.launch {
+        savedClipsRepository.acceptSpeakerSuggestion(clip.id, speakerId)
+        scheduler.enqueuePushClip(clip.id)
+    }
+
+    fun dismissSpeakerSuggestion(clip: SavedClip, speakerId: String) = viewModelScope.launch {
+        savedClipsRepository.dismissSpeakerSuggestion(clip.id, speakerId)
+        scheduler.enqueuePushClip(clip.id)
+    }
+
+    // ---- Exports & Sharing ----
+    fun exportClipToUri(clip: SavedClip, destinationUri: Uri) = viewModelScope.launch {
+        savedClipsRepository.exportClipToUri(clip, destinationUri).fold(
+            onSuccess = { emitMessage("Exported \"${clip.displayName}\" to device storage.") },
+            onFailure = { err -> emitMessage(err.message ?: "Failed to export file.") }
+        )
+    }
+
+    fun exportTranscriptToUri(
+        clip: SavedClip,
+        format: TranscriptExportFormat,
+        destinationUri: Uri
+    ) = viewModelScope.launch {
+        savedClipsRepository.exportTranscriptToUri(clip, format, destinationUri).fold(
+            onSuccess = { emitMessage("Saved ${format.label}.") },
+            onFailure = { err -> emitMessage(err.message ?: "Failed to save transcript.") }
+        )
+    }
+
+    fun buildShareIntent(clip: SavedClip): Intent = savedClipsRepository.createShareIntent(clip)
+
+    fun buildTranscriptShareIntent(clip: SavedClip, format: TranscriptExportFormat): Intent =
+        savedClipsRepository.createTranscriptShareIntent(clip, format)
+
+    fun emitMessage(text: String) {
+        RecorderRuntimeState.emitEvent(RecorderRuntimeState.Event.Message(text))
     }
 
     override fun onCleared() {
+        driveAuthManager.setPkceCompletionListener(null)
         playbackController.stopAndRelease()
         super.onCleared()
     }

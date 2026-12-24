@@ -128,7 +128,11 @@ fun RecorderScreen(
             )
             StatusBadge(
                 icon = Icons.Outlined.Shield,
-                label = "100% Offline"
+                label = if (settings.hasCloudFeaturesEnabled) {
+                    "Local Loop · Cloud Sync"
+                } else {
+                    "100% Offline"
+                }
             )
         }
 

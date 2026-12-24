@@ -1,36 +1,46 @@
 # LoopRec — Low-Power Rolling Audio Loop Recorder for Android
 
-**LoopRec** is an Android ("audio dashcam") application built with Kotlin, Jetpack Compose, and Material 3 that continuously maintains a rolling circular audio buffer of the last **30 seconds to 60 minutes** and lets you save/export the active window at any moment without interrupting recording.
+LoopRec is a battery-conscious Android audio dashcam that continuously maintains a rolling ring buffer of audio, lets you save the last X (or keep recording an extended clip), optionally transcribes recordings with speaker labeling and AI summaries, and supports two-way backup to Google Drive and/or a local/external sync folder.
 
 ## Features
 
-- **Retroactive Rolling Loop Buffer**: Continuously keeps only the configured window (e.g., `30s`, `1m`, `5m`, `15m`, `30m`, `60m`, or any custom 30-second increment) and automatically overwrites older audio.
-- **Instant Non-Interruptive Export**: Tap **Save Last …** inside the app or **Save Loop** directly from the persistent lock-screen notification to mux a standard `.m4a` clip in milliseconds without pausing live audio capture.
+- **Rolling Loop Recording (30s–60m)**: Configure loop length with quick presets or a custom slider while recording. Older encoded audio slabs are evicted automatically from disk.
+- **Instant Non-Interruptive Export**: Tap **Save Last …** inside the app or **Save Loop** directly from the notification shade to mux a standard `.m4a` clip without pausing live capture.
 - **Save & Keep Recording**: Tap **Save Last … & Keep Recording** (or **Save & Continue** in the notification) to start an extended clip that begins with the buffered last X and keeps growing with live audio until you tap **Finish & Save Clip** (or Discard). The rolling loop keeps running underneath, and Stop also saves an in-progress clip. Exports stream from disk, so even long clips use little memory.
-- **Configurable Audio Quality Presets**:
-  - **Eco Voice (Low)** — `16 kHz · Mono · 32 kbps AAC` (~0.23 MB/min · Lowest battery)
-  - **Balanced (Standard)** — `24 kHz · Mono · 64 kbps AAC` (~0.46 MB/min · Low battery)
-  - **High Clarity** — `44.1 kHz · Mono · 96 kbps AAC` (~0.69 MB/min · Moderate battery)
-  - **Studio Stereo (Max)** — `48 kHz · Stereo · 128 kbps AAC` (~0.92 MB/min · Higher battery)
-- **Built-In Saved Loops Library**: Play, scrub, rename, delete, share via `FileProvider`, or export `.m4a` recordings to device storage via Android's Storage Access Framework.
-- **100% Offline Privacy**: Requests zero network permissions (`INTERNET` is omitted from `AndroidManifest.xml`).
+- **Google Recorder-Style Transcription & Speaker Labeling (BYOK)**:
+  - Runs automatically post-save via `WorkManager` (zero impact on 24/7 loop battery life).
+  - Pluggable providers in **Settings**: **AssemblyAI**, **Deepgram (`nova-3`)**, **OpenAI (`gpt-4o-transcribe-diarize`)**, and **Google Gemini (`gemini-transcribe-1`)**. API keys are encrypted locally using Android Keystore (`AES/GCM/NoPadding`) and are never uploaded to cloud backups.
+  - Multilingual auto-detect with optional language lock, automatic AI titles & collapsible bullet summaries (never overwrites manually edited titles).
+  - Dedicated **Clip Detail** screen with word-by-word playback highlight (turn-level fallback when unavailable), tap-to-seek, playback speed (`0.75x`–`2x`), speaker filter chips, per-clip speaker renaming, single-turn reassignment, inline typo editing, full-text search across clips/transcripts/speakers, and `.txt`/`.md`/`.srt`/copy export.
+- **Cross-Clip Automatic Speaker Recognition**: Optional downloadable ~28 MB 3D-Speaker CAM++ ONNX voice-embedding model runs lazily on-device (`onnxruntime-android`), works across all cloud transcription providers, auto-labels high-confidence returning speakers, and suggests borderline matches. Voiceprints sync across devices via `known_speakers.json`.
+- **Two-Way Cloud Backup & Sync (Event-Driven, Zero Periodic Polling)**:
+  - Enable **Google Drive** (REST API v3 with the non-sensitive `drive.file` scope) and/or a **Local/SAF Sync Folder** (Syncthing, FolderSync, Nextcloud, SD card) simultaneously.
+  - Both targets share the identical visible layout: `LoopRec/known_speakers.json` and `LoopRec/<date_title>__<clipId>/{audio.m4a, transcript.md, clip.looprec.json}`.
+  - Cloud-only clips appear inline in **Saved Loops** with auto-synced transcripts for instant cross-device search and on-demand `.m4a` download.
+  - Ask-on-delete ("This device only" vs "Delete everywhere") plus per-clip **Remove download** and **Free Up Audio** storage management.
+  - Defaults to **Wi-Fi only** for cloud jobs, with optional cellular and charging toggles.
+- **Built-In Saved Loops Library**: Play, scrub, search, rename, delete, share via `FileProvider`, or export `.m4a` and transcript files to device storage via Android's Storage Access Framework.
 
 ## Battery Optimization Architecture
 
-LoopRec is engineered specifically to minimize power consumption during hours of continuous background buffering:
+- **500 ms Coalesced Audio Reads**: Uses an oversized 2-second `AudioRecord` ring buffer and blocks in 500 ms chunks (~2 wakeups/sec) when screen is off or level metering is disabled.
+- **Hardware AAC-LC Encoding**: Offloads compression directly to `MediaCodec` hardware encoders.
+- **Zero Notification & Background Sync Polling**: Native SystemUI chronometer notification (`setUsesChronometer(true)`); UI telemetry suspends completely when backgrounded or screen-off; sync & transcription use strictly one-shot event-driven `WorkManager` jobs with zero `PeriodicWorkRequest` wakeups.
+- **Lazy On-Device Voiceprint Engine**: Closes the ONNX Runtime session immediately after each embedding extraction so zero model RAM stays pinned while recording.
 
-1. **Hardware `MediaCodec` AAC-LC Offload**: Compresses PCM directly via the device's hardware AAC encoder rather than software encoding on the CPU.
-2. **Coalesced 500ms Audio Reads (~2 CPU Wakeups/sec)**: Allocates a 2-second internal `AudioRecord` kernel buffer so the reader thread sleeps in 500ms intervals when the screen is off or level metering is disabled—25× fewer wakeups than typical 20ms recorder loops.
-3. **Zero-GC Hot Path & Batched 256 KB Slab Ring Buffer**: Encoded AAC frames accumulate in a pre-allocated, zero-allocation active memory slab (`< 1 MB` RSS footprint to avoid Android `lmkd` pressure) and flush sequentially to cache storage only once every ~32–65 seconds, keeping flash storage asleep >99.9% of the time.
-4. **Zero Background UI / Notification Polling**:
-   - Foreground notification uses Android's native SystemUI `setUsesChronometer(true)` (`0` periodic `NotificationManager.notify()` IPC wakeups).
-   - When the app leaves the foreground (`ON_STOP`) or `ACTION_SCREEN_OFF` fires, the UI telemetry coroutine suspends completely (`0 Hz` timer ticks and `0` PCM amplitude scans).
-5. **Low-Battery Guard & OLED Pure Black Mode**: Automatically stops (and optionally auto-saves the rolling buffer) on `ACTION_BATTERY_LOW`, and uses true `#000000` dark surfaces to turn off OLED pixels while the app is open.
+## Google Drive OAuth Setup (Optional)
+
+Transcription and **Local/SAF Folder** sync work immediately with zero Google Cloud setup. To enable native **Google Drive** sync:
+
+1. Create a free project in [Google Cloud Console](https://console.cloud.google.com/) and enable the **Google Drive API**.
+2. Configure the **OAuth consent screen** (External, Testing → add your Google account email) and add the non-sensitive `https://www.googleapis.com/auth/drive.file` scope.
+3. Under **Credentials → Create Credentials → OAuth client ID**, choose **Android**, enter package name `com.basilyok.looprec`, and paste the **SHA-1** fingerprint shown inside **LoopRec → Settings → Cloud Backup & Sync → (?) Setup Guide**.
+4. Optionally add a **Custom OAuth Client ID** in Settings (or as the `GOOGLE_OAUTH_CLIENT_ID` GitHub Actions secret) for browser PKCE fallback.
 
 ## Building & Testing
 
 ```bash
-./gradlew testDebugUnitTest lintDebug assembleDebug
+./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
 ```
 
-Debug APK output: `app/build/outputs/apk/debug/app-debug.apk`
+Release APKs built via GitHub Actions (`.github/workflows/release.yml`) are signed with a persistent release keystore configured through repository secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`), so future releases install in-place over prior v2.x releases.

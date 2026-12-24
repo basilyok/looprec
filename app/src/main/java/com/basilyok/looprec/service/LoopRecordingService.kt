@@ -385,6 +385,7 @@ class LoopRecordingService : Service() {
                     bitRateBps = activeCfg?.bitRateBps ?: currentSettings.qualityPreset.bitRateBps,
                     customTitle = FormattingUtils.buildDefaultClipTitle(nowEpochMs, res.durationMs, titlePrefix)
                 )
+                app.cloudWorkScheduler.onClipSaved(savedClip.id)
                 RecorderRuntimeState.emitEvent(RecorderRuntimeState.Event.ClipSaved(savedClip))
                 if (notify || !RecorderRuntimeState.uiVisible.value) {
                     postSavedClipNotification(
