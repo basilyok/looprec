@@ -110,6 +110,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
     val voiceprintModelState by viewModel.voiceprintModelState.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val downloadingClipIds by viewModel.downloadingClipIds.collectAsStateWithLifecycle()
+    val driveSetupPromptReason by viewModel.driveSetupPromptReason.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.RECORDER) }
     var selectedClipId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -204,25 +205,33 @@ private fun LoopRecApp(viewModel: MainViewModel) {
         viewModel.onGoogleDriveConsentResult(result.data)
     }
 
+    val handleDriveOutcome: (DriveAuthOutcome) -> Unit = { outcome ->
+        when (outcome) {
+            is DriveAuthOutcome.Authorized -> viewModel.onDriveAuthorizedToken(outcome.accessToken)
+            is DriveAuthOutcome.NeedsResolution -> {
+                runCatching {
+                    driveConsentLauncher.launch(
+                        IntentSenderRequest.Builder(outcome.pendingIntent.intentSender).build()
+                    )
+                }.onFailure { err ->
+                    viewModel.emitMessage(err.message ?: "Unable to launch Google consent prompt.")
+                }
+            }
+            is DriveAuthOutcome.LaunchBrowserOAuth -> {
+                runCatching { context.startActivity(outcome.browserIntent) }
+                    .onFailure { viewModel.emitMessage("Could not open browser for Google sign-in.") }
+            }
+            is DriveAuthOutcome.SetupRequired -> {
+                currentTab = AppTab.SETTINGS
+                viewModel.showDriveSetupPrompt(outcome.reason)
+            }
+            is DriveAuthOutcome.Failed -> viewModel.emitMessage(outcome.message)
+        }
+    }
+
     val launchDriveConnect: () -> Unit = {
         scope.launch {
-            when (val outcome = viewModel.beginGoogleDriveConnect()) {
-                is DriveAuthOutcome.Authorized -> viewModel.onDriveAuthorizedToken(outcome.accessToken)
-                is DriveAuthOutcome.NeedsResolution -> {
-                    runCatching {
-                        driveConsentLauncher.launch(
-                            IntentSenderRequest.Builder(outcome.pendingIntent.intentSender).build()
-                        )
-                    }.onFailure { err ->
-                        viewModel.emitMessage(err.message ?: "Unable to launch Google consent prompt.")
-                    }
-                }
-                is DriveAuthOutcome.LaunchBrowserOAuth -> {
-                    runCatching { context.startActivity(outcome.browserIntent) }
-                        .onFailure { viewModel.emitMessage("Could not open browser for Google sign-in.") }
-                }
-                is DriveAuthOutcome.Failed -> viewModel.emitMessage(outcome.message)
-            }
+            handleDriveOutcome(viewModel.beginGoogleDriveConnect())
         }
     }
 
@@ -493,7 +502,16 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                     onConnectGoogleDrive = launchDriveConnect,
                     onDisconnectGoogleDrive = viewModel::disconnectGoogleDrive,
                     onGoogleDriveSyncToggle = viewModel::setGoogleDriveSyncEnabled,
-                    onCustomOAuthClientIdChanged = viewModel::setCustomOAuthClientId,
+                    driveSetupPromptReason = driveSetupPromptReason,
+                    onDismissDriveSetupPrompt = viewModel::dismissDriveSetupPrompt,
+                    onSaveCustomOAuth = viewModel::saveCustomOAuthCredentials,
+                    onConnectWithCustomOAuth = { clientId, clientSecret ->
+                        scope.launch {
+                            handleDriveOutcome(
+                                viewModel.connectDriveWithCustomOAuth(clientId, clientSecret)
+                            )
+                        }
+                    },
                     onPickSafFolder = { safFolderLauncher.launch(null) },
                     onClearSafFolder = viewModel::clearSafFolder,
                     onSafSyncToggle = viewModel::setSafSyncEnabled,

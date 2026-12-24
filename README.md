@@ -30,12 +30,17 @@ LoopRec is a battery-conscious Android audio dashcam that continuously maintains
 
 ## Google Drive OAuth Setup (Optional)
 
-Transcription and **Local/SAF Folder** sync work immediately with zero Google Cloud setup. To enable native **Google Drive** sync:
+Transcription and **Local/SAF Folder** sync work immediately with zero Google Cloud setup. To enable **Google Drive** sync:
 
+### Option 1 (Recommended — No SHA-1 Needed): Desktop App OAuth
 1. Create a free project in [Google Cloud Console](https://console.cloud.google.com/) and enable the **Google Drive API**.
 2. Configure the **OAuth consent screen** (External, Testing → add your Google account email) and add the non-sensitive `https://www.googleapis.com/auth/drive.file` scope.
-3. Under **Credentials → Create Credentials → OAuth client ID**, choose **Android**, enter package name `com.basilyok.looprec`, and paste the **SHA-1** fingerprint shown inside **LoopRec → Settings → Cloud Backup & Sync → (?) Setup Guide**.
-4. Optionally add a **Custom OAuth Client ID** in Settings (or as the `GOOGLE_OAUTH_CLIENT_ID` GitHub Actions secret) for browser PKCE fallback.
+3. Under **Credentials → Create Credentials → OAuth client ID**, choose **Desktop app**.
+4. Open **LoopRec → Settings → Cloud Backup & Sync → Setup Guide**, paste the **Client ID** and **Client Secret**, and tap **Save & Sign In via Browser** (uses a local `http://127.0.0.1:<port>` loopback PKCE callback with zero SHA-1 registration required). Credentials are stored encrypted locally via Android Keystore.
+
+### Option 2 (Native Play Services): Android OAuth Client
+1. Complete steps 1–2 above, then create an **Android** OAuth 2.0 Client ID using package name `com.basilyok.looprec` and the release signing **SHA-1** fingerprint `45:32:BE:8B:F7:39:E2:00:4E:03:0B:A4:32:9B:EB:CF:D4:09:28:79` (also copyable inside **LoopRec → Settings → Cloud Backup & Sync → Setup Guide**).
+2. Changes can take a few minutes to propagate; if Google Play Services still reports `UNREGISTERED_ON_API_CONSOLE`, use Option 1 above.
 
 ## Building & Testing
 

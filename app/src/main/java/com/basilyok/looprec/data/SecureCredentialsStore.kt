@@ -36,7 +36,9 @@ data class CredentialsSummary(
     val openAiPreview: String = "",
     val hasGeminiKey: Boolean = false,
     val geminiPreview: String = "",
-    val hasCustomOAuthRefreshToken: Boolean = false
+    val hasCustomOAuthRefreshToken: Boolean = false,
+    val hasCustomOAuthClientSecret: Boolean = false,
+    val customOAuthSecretPreview: String = ""
 ) {
     fun hasKey(provider: TranscriptionProvider): Boolean = when (provider) {
         TranscriptionProvider.DEEPGRAM -> hasDeepgramKey
@@ -160,6 +162,14 @@ class SecureCredentialsStore internal constructor(
 
     fun getCustomOAuthClientSecret(): String = synchronized(lock) { cached.customOAuthClientSecret }
 
+    fun setCustomOAuthClientSecret(secret: String) {
+        synchronized(lock) {
+            cached = cached.copy(customOAuthClientSecret = secret.trim())
+            saveLocked(cached)
+            _credentialsFlow.value = toSummary(cached)
+        }
+    }
+
     fun setCustomOAuthTokens(refreshToken: String, clientSecret: String = cached.customOAuthClientSecret) {
         synchronized(lock) {
             cached = cached.copy(
@@ -214,7 +224,9 @@ class SecureCredentialsStore internal constructor(
         openAiPreview = maskKey(creds.openAiApiKey),
         hasGeminiKey = creds.geminiApiKey.isNotBlank(),
         geminiPreview = maskKey(creds.geminiApiKey),
-        hasCustomOAuthRefreshToken = creds.customOAuthRefreshToken.isNotBlank()
+        hasCustomOAuthRefreshToken = creds.customOAuthRefreshToken.isNotBlank(),
+        hasCustomOAuthClientSecret = creds.customOAuthClientSecret.isNotBlank(),
+        customOAuthSecretPreview = maskKey(creds.customOAuthClientSecret)
     )
 
     companion object {

@@ -245,6 +245,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- Cloud sync & network settings ----
+    private val _driveSetupPromptReason = MutableStateFlow<String?>(null)
+    val driveSetupPromptReason: StateFlow<String?> = _driveSetupPromptReason.asStateFlow()
+
+    fun dismissDriveSetupPrompt() {
+        _driveSetupPromptReason.value = null
+    }
+
+    fun showDriveSetupPrompt(reason: String) {
+        _driveSetupPromptReason.value = reason
+    }
+
     fun setWifiOnlyCloudJobs(enabled: Boolean) = viewModelScope.launch {
         settingsRepository.setWifiOnlyCloudJobs(enabled)
     }
@@ -258,9 +269,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (enabled) scheduler.enqueuePullAll(expeditedIfPossible = true)
     }
 
-    fun setCustomOAuthClientId(clientId: String) = viewModelScope.launch {
-        settingsRepository.setCustomGoogleOAuthClientId(clientId)
-        emitMessage("Saved OAuth Client ID override.")
+    fun saveCustomOAuthCredentials(clientId: String, clientSecret: String) = viewModelScope.launch {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        settingsRepository.setCustomGoogleOAuthClientId(cleanId)
+        if (cleanSecret.isNotEmpty() || cleanId.isEmpty()) {
+            credentialsStore.setCustomOAuthClientSecret(cleanSecret)
+        }
+        emitMessage(
+            if (cleanId.isEmpty()) "Cleared custom Google OAuth credentials."
+            else "Saved Google Desktop OAuth credentials."
+        )
+    }
+
+    suspend fun connectDriveWithCustomOAuth(clientId: String, clientSecret: String): DriveAuthOutcome {
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        settingsRepository.setCustomGoogleOAuthClientId(cleanId)
+        if (cleanSecret.isNotEmpty()) {
+            credentialsStore.setCustomOAuthClientSecret(cleanSecret)
+        }
+        _driveSetupPromptReason.value = null
+        return driveAuthManager.startBrowserPkceDirectly(clientIdOverride = cleanId)
     }
 
     suspend fun beginGoogleDriveConnect(): DriveAuthOutcome = driveAuthManager.requestInteractiveConsent()
@@ -270,16 +300,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is DriveAuthOutcome.Authorized -> viewModelScope.launch {
                 finishDriveConnected(outcome.accessToken)
             }
+            is DriveAuthOutcome.SetupRequired -> {
+                _driveSetupPromptReason.value = outcome.reason
+            }
             is DriveAuthOutcome.Failed -> emitMessage(outcome.message)
             else -> Unit
         }
     }
 
     fun onDriveAuthorizedToken(token: String) = viewModelScope.launch {
+        _driveSetupPromptReason.value = null
         finishDriveConnected(token)
     }
 
     private suspend fun finishDriveConnected(accessToken: String) {
+        _driveSetupPromptReason.value = null
         val email = driveAuthManager.fetchAccountEmail(accessToken).orEmpty()
         settingsRepository.setGoogleDriveAccountEmail(email)
         settingsRepository.setGoogleDriveSyncEnabled(true)

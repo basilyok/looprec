@@ -1,8 +1,10 @@
 package com.basilyok.looprec.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,8 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BatterySaver
@@ -111,7 +115,10 @@ fun SettingsScreen(
     onConnectGoogleDrive: () -> Unit,
     onDisconnectGoogleDrive: () -> Unit,
     onGoogleDriveSyncToggle: (Boolean) -> Unit,
-    onCustomOAuthClientIdChanged: (String) -> Unit,
+    driveSetupPromptReason: String?,
+    onDismissDriveSetupPrompt: () -> Unit,
+    onSaveCustomOAuth: (clientId: String, clientSecret: String) -> Unit,
+    onConnectWithCustomOAuth: (clientId: String, clientSecret: String) -> Unit,
     onPickSafFolder: () -> Unit,
     onClearSafFolder: () -> Unit,
     onSafSyncToggle: (Boolean) -> Unit,
@@ -135,10 +142,18 @@ fun SettingsScreen(
     val estimatedBytes = settings.qualityPreset.estimatedLoopBytes(previewSeconds)
 
     var apiKeyDialogProvider by remember { mutableStateOf<TranscriptionProvider?>(null) }
+    var showCompareProvidersDialog by remember { mutableStateOf(false) }
     var showKnownSpeakersDialog by remember { mutableStateOf(false) }
     var showDriveSetupDialog by remember { mutableStateOf(false) }
     var oauthClientDraft by remember(settings.customGoogleOAuthClientId) {
         mutableStateOf(settings.customGoogleOAuthClientId)
+    }
+    var oauthSecretDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(driveSetupPromptReason) {
+        if (driveSetupPromptReason != null) {
+            showDriveSetupDialog = true
+        }
     }
 
     Column(
@@ -347,46 +362,105 @@ fun SettingsScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
-                    Text(
-                        text = "Active Provider",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Active Provider",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(onClick = { showCompareProvidersDialog = true }) {
+                            Text("Compare All")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
                     TranscriptionProvider.entries.forEach { provider ->
                         val hasKey = credentialsSummary.hasKey(provider)
                         val preview = credentialsSummary.preview(provider)
+                        val selected = settings.transcriptionProvider == provider
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(
-                                width = if (settings.transcriptionProvider == provider) 1.5.dp else 1.dp,
-                                color = if (settings.transcriptionProvider == provider) {
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.outlineVariant
                                 }
                             ),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.dp)
+                                .padding(vertical = 4.dp)
                                 .clickable { onTranscriptionProviderChanged(provider) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.Top
                             ) {
                                 RadioButton(
-                                    selected = settings.transcriptionProvider == provider,
-                                    onClick = { onTranscriptionProviderChanged(provider) }
+                                    selected = selected,
+                                    onClick = { onTranscriptionProviderChanged(provider) },
+                                    modifier = Modifier.padding(top = 2.dp)
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = provider.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = provider.bestForTag,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Text(
+                                                text = provider.approxCostPerHour,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                     Text(
-                                        text = provider.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium
+                                        text = "${provider.modelLabel} · ${provider.freeTierSummary}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        RatingDotsRow("Accuracy", provider.accuracyRating)
+                                        RatingDotsRow("Speakers", provider.diarizationRating)
+                                    }
                                     Text(
-                                        text = provider.subtitle,
+                                        text = "${provider.highlightModeLabel} · ${provider.summaryIncludedLabel} · ${provider.longClipLabel}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -604,6 +678,25 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Connect Google Drive")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (settings.customGoogleOAuthClientId.isNotBlank()) {
+                                "Using Browser OAuth (Desktop client)"
+                            } else {
+                                "Needs 1-time Google Cloud setup"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showDriveSetupDialog = true }) {
+                            Text("Setup Guide")
+                        }
                     }
                 }
 
@@ -906,19 +999,175 @@ fun SettingsScreen(
         }
     }
 
-    // Google Drive OAuth setup guide + optional custom Client ID override
+    // Compare all transcription providers dialog
+    if (showCompareProvidersDialog) {
+        AlertDialog(
+            onDismissRequest = { showCompareProvidersDialog = false },
+            title = { Text("Compare Transcribers") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TranscriptionProvider.entries.forEach { provider ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                width = if (settings.transcriptionProvider == provider) 1.5.dp else 1.dp,
+                                color = if (settings.transcriptionProvider == provider) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${provider.title} (${provider.modelLabel})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = provider.approxCostPerHour,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text(
+                                    text = "${provider.bestForTag} · ${provider.approxCostPerMin} · ${provider.freeTierSummary}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    RatingDotsRow("Accuracy", provider.accuracyRating)
+                                    RatingDotsRow("Speakers", provider.diarizationRating)
+                                }
+                                Text(
+                                    text = "• Playback: ${provider.highlightModeLabel}\n" +
+                                        "• Long clips: ${provider.longClipLabel}\n" +
+                                        "• AI Summary: ${provider.summaryIncludedLabel}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Approx. pay-as-you-go rates as of late 2026 (including speaker diarization where billed separately). Actual bills vary by language, add-ons, and provider updates.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCompareProvidersDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    // Google Drive OAuth setup guide: Option 1 (Desktop PKCE Browser, no SHA-1) + Option 2 (Android SHA-1)
     if (showDriveSetupDialog) {
         val sha1 = remember { TranscriptFormatter.getAppSigningSha1(context) ?: "Unavailable" }
+        val closeSetupDialog = {
+            showDriveSetupDialog = false
+            onDismissDriveSetupPrompt()
+        }
         AlertDialog(
-            onDismissRequest = { showDriveSetupDialog = false },
+            onDismissRequest = closeSetupDialog,
             title = { Text("Google Drive Setup Guide") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!driveSetupPromptReason.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = driveSetupPromptReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     Text(
-                        text = "1. Open Google Cloud Console → create a free project & enable Google Drive API.\n" +
-                            "2. Configure OAuth consent screen (External, Testing → add your email) with scope drive.file.\n" +
-                            "3. Create an Android OAuth 2.0 Client ID using the values below:",
+                        text = "Option 1 (Recommended — No SHA-1 Needed): Desktop App OAuth",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "1. In Google Cloud Console, enable the Google Drive API and configure the OAuth consent screen (External, Testing → add your email) with scope drive.file.\n" +
+                            "2. Under Credentials → Create OAuth client ID, pick Desktop app.\n" +
+                            "3. Paste the Client ID & Client Secret below (stored encrypted locally via Android Keystore) and sign in via your browser:",
                         style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = oauthClientDraft,
+                        onValueChange = { oauthClientDraft = it },
+                        singleLine = true,
+                        label = { Text("Desktop OAuth Client ID") },
+                        placeholder = { Text("xxxx.apps.googleusercontent.com") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = oauthSecretDraft,
+                        onValueChange = { oauthSecretDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = {
+                            Text(
+                                if (credentialsSummary.hasCustomOAuthClientSecret) {
+                                    "Client Secret (saved: ${credentialsSummary.customOAuthSecretPreview})"
+                                } else {
+                                    "Desktop OAuth Client Secret"
+                                }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            onConnectWithCustomOAuth(oauthClientDraft, oauthSecretDraft)
+                            oauthSecretDraft = ""
+                            showDriveSetupDialog = false
+                        },
+                        enabled = oauthClientDraft.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Save & Sign In via Browser")
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "Option 2 (Native Play Services): Android OAuth Client",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Create an Android OAuth 2.0 Client ID using these exact values. Changes can take a few minutes to propagate; if Play Services still reports UNREGISTERED_ON_API_CONSOLE, use Option 1 above.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -926,7 +1175,22 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text("Package: ${context.packageName}", style = MaterialTheme.typography.labelSmall)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Package: ${context.packageName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(context.packageName))
+                                        onNotify("Package name copied.")
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy package", modifier = Modifier.size(16.dp))
+                                }
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -946,26 +1210,30 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = oauthClientDraft,
-                        onValueChange = { oauthClientDraft = it },
-                        singleLine = true,
-                        label = { Text("Optional Custom OAuth Client ID") },
-                        placeholder = { Text("xxxx.apps.googleusercontent.com") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onCustomOAuthClientIdChanged(oauthClientDraft)
-                        showDriveSetupDialog = false
+                        onSaveCustomOAuth(oauthClientDraft, oauthSecretDraft)
+                        oauthSecretDraft = ""
+                        closeSetupDialog()
                     }
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { showDriveSetupDialog = false }) { Text("Close") }
+                Row {
+                    if (settings.customGoogleOAuthClientId.isNotBlank() || credentialsSummary.hasCustomOAuthClientSecret) {
+                        TextButton(
+                            onClick = {
+                                oauthClientDraft = ""
+                                oauthSecretDraft = ""
+                                onSaveCustomOAuth("", "")
+                            }
+                        ) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+                    }
+                    TextButton(onClick = closeSetupDialog) { Text("Close") }
+                }
             }
         )
     }
@@ -1076,3 +1344,43 @@ private fun SettingSwitchRow(
         )
     }
 }
+
+@Composable
+private fun RatingDotsRow(
+    label: String,
+    rating: Int,
+    maxRating: Int = 5
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+        for (i in 0 until maxRating) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (i < rating) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    )
+            )
+        }
+        Spacer(modifier = Modifier.width(2.dp))
+        Text(
+            text = "$rating/$maxRating",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
