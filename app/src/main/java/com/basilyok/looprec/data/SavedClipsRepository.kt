@@ -99,7 +99,8 @@ class SavedClipsRepository internal constructor(
         sampleRateHz: Int,
         channelCount: Int,
         bitRateBps: Int,
-        customTitle: String? = null
+        customTitle: String? = null,
+        titleManuallyEdited: Boolean = false
     ): SavedClip = withContext(ioDispatcher) {
         val displayName = customTitle?.takeIf { it.isNotBlank() }
             ?: FormattingUtils.buildDefaultClipTitle(createdAtEpochMs, durationMs)
@@ -108,7 +109,7 @@ class SavedClipsRepository internal constructor(
         val bundle = ClipSyncBundle(
             id = id,
             displayName = displayName,
-            titleManuallyEdited = false,
+            titleManuallyEdited = titleManuallyEdited,
             createdAtEpochMs = createdAtEpochMs,
             updatedAtEpochMs = createdAtEpochMs,
             durationMs = durationMs,

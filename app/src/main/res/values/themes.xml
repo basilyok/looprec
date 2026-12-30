@@ -1,3 +1,11 @@
 <resources>
     <style name="Theme.LoopRec" parent="android:Theme.Material.NoActionBar" />
+
+    <style name="Theme.LoopRec.Translucent" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+    </style>
 </resources>

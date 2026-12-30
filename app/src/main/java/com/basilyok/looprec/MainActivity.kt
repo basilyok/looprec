@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -124,6 +125,15 @@ private fun LoopRecApp(viewModel: MainViewModel) {
             ) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasOverlayPermission by remember {
+        mutableStateOf(Settings.canDrawOverlays(context))
+    }
+    var isIgnoringBatteryOptimizations by remember {
+        mutableStateOf(
+            context.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(context.packageName) == true
+        )
+    }
     var clipPendingDocumentExport by remember { mutableStateOf<SavedClip?>(null) }
     var transcriptPendingExport by remember { mutableStateOf<Pair<SavedClip, TranscriptExportFormat>?>(null) }
 
@@ -139,6 +149,9 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                         context,
                         Manifest.permission.RECORD_AUDIO
                     ) == PackageManager.PERMISSION_GRANTED
+                    hasOverlayPermission = Settings.canDrawOverlays(context)
+                    isIgnoringBatteryOptimizations = context.getSystemService(PowerManager::class.java)
+                        ?.isIgnoringBatteryOptimizations(context.packageName) == true
                     viewModel.onAppForegrounded()
                 }
                 Lifecycle.Event.ON_STOP -> {
@@ -517,6 +530,15 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                     onSafSyncToggle = viewModel::setSafSyncEnabled,
                     onSyncNow = viewModel::syncNow,
                     onFreeUpBackedUpAudio = viewModel::freeUpAllBackedUpAudio,
+                    hasOverlayPermission = hasOverlayPermission,
+                    isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                    onOpenOverlayPermissionSettings = {
+                        val overlayIntent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        runCatching { context.startActivity(overlayIntent) }
+                    },
                     onOpenSystemAppBatterySettings = {
                         val detailsIntent = Intent(
                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,

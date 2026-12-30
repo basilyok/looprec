@@ -1,6 +1,7 @@
 package com.basilyok.looprec.service
 
 import android.Manifest
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -24,6 +25,9 @@ import com.basilyok.looprec.audio.LowPowerAudioEngine
 import com.basilyok.looprec.audio.M4aLoopExporter
 import com.basilyok.looprec.model.LoopSettings
 import com.basilyok.looprec.model.SavedClip
+import com.basilyok.looprec.tasker.TaskerClipInfo
+import com.basilyok.looprec.tasker.TaskerCommandBus
+import com.basilyok.looprec.tasker.TaskerCommandResult
 import com.basilyok.looprec.util.FormattingUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +46,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
 
 /**
  * Low-power foreground microphone service maintaining the rolling audio loop buffer.
@@ -59,6 +64,7 @@ class LoopRecordingService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val exportMutex = Mutex()
+    private val pendingTaskerRequests: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     private lateinit var app: LoopRecApplication
     private lateinit var audioEngine: LowPowerAudioEngine
@@ -99,6 +105,7 @@ class LoopRecordingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         app = application as LoopRecApplication
         val slabDir = File(cacheDir, "loop_slabs")
         audioEngine = LowPowerAudioEngine(
@@ -118,25 +125,39 @@ class LoopRecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requestId = intent?.getStringExtra(EXTRA_TASKER_REQUEST_ID)?.takeIf { it.isNotBlank() }
+        if (requestId != null) {
+            pendingTaskerRequests.add(requestId)
+        }
+        val customTitle = intent?.getStringExtra(EXTRA_CUSTOM_TITLE)?.takeIf { it.isNotBlank() }
+
         when (intent?.action) {
-            ACTION_START -> startLoopRecording()
-            ACTION_SAVE_LOOP -> saveCurrentLoop(fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false))
-            ACTION_SAVE_AND_CONTINUE -> startExtendedClip()
-            ACTION_FINISH_CLIP -> finishExtendedClip(fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false))
-            ACTION_DISCARD_CLIP -> discardExtendedClip()
-            ACTION_CLEAR_BUFFER -> {
-                if (audioEngine.isExtendedCaptureActive()) {
-                    RecorderRuntimeState.emitEvent(
-                        RecorderRuntimeState.Event.Message("Finish or discard the current clip before resetting the buffer.")
-                    )
-                    return START_NOT_STICKY
-                }
-                audioEngine.clearBuffer()
-                publishEngineStatsOnce()
-                RecorderRuntimeState.emitEvent(RecorderRuntimeState.Event.Message("Loop buffer cleared."))
-            }
-            ACTION_STOP -> requestStop()
+            ACTION_START -> startLoopRecording(requestId)
+            ACTION_SAVE_LOOP -> saveCurrentLoop(
+                fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false),
+                requestId = requestId,
+                customTitle = customTitle
+            )
+            ACTION_SAVE_AND_CONTINUE -> startExtendedClip(requestId)
+            ACTION_FINISH_CLIP -> finishExtendedClip(
+                fromNotification = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false),
+                requestId = requestId,
+                customTitle = customTitle
+            )
+            ACTION_DISCARD_CLIP -> discardExtendedClip(requestId)
+            ACTION_CLEAR_BUFFER -> clearBuffer(requestId)
+            ACTION_STOP -> requestStop(requestId)
             else -> {
+                completeTasker(
+                    requestId,
+                    TaskerCommandResult(
+                        success = false,
+                        status = "unknown_action",
+                        isRecording = audioEngine.isRunning(),
+                        isExtendedCapture = audioEngine.isExtendedCaptureActive(),
+                        errorMessage = "Unsupported service action."
+                    )
+                )
                 if (!audioEngine.isRunning()) {
                     stopSelf()
                 }
@@ -145,8 +166,62 @@ class LoopRecordingService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startLoopRecording() {
-        if (audioEngine.isRunning()) return
+    private fun clearBuffer(requestId: String?) {
+        if (!audioEngine.isRunning()) {
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = false,
+                    status = "not_recording",
+                    isRecording = false,
+                    isExtendedCapture = false,
+                    errorMessage = "LoopRec is not currently recording."
+                )
+            )
+            return
+        }
+        if (audioEngine.isExtendedCaptureActive()) {
+            val msg = "Finish or discard the current clip before resetting the buffer."
+            RecorderRuntimeState.emitEvent(RecorderRuntimeState.Event.Message(msg))
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = false,
+                    status = "extended_capture_active",
+                    isRecording = true,
+                    isExtendedCapture = true,
+                    errorMessage = msg
+                )
+            )
+            return
+        }
+        audioEngine.clearBuffer()
+        publishEngineStatsOnce()
+        RecorderRuntimeState.emitEvent(RecorderRuntimeState.Event.Message("Loop buffer cleared."))
+        completeTasker(
+            requestId,
+            TaskerCommandResult(
+                success = true,
+                status = "buffer_reset",
+                isRecording = true,
+                isExtendedCapture = false
+            )
+        )
+    }
+
+    private fun startLoopRecording(requestId: String?) {
+        if (audioEngine.isRunning()) {
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = true,
+                    status = "already_recording",
+                    isRecording = true,
+                    isExtendedCapture = audioEngine.isExtendedCaptureActive()
+                )
+            )
+            return
+        }
         stopRequested = false
 
         val hasMicPermission = ContextCompat.checkSelfPermission(
@@ -155,12 +230,22 @@ class LoopRecordingService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!hasMicPermission) {
+            val msg = "Microphone permission is required to record."
             RecorderRuntimeState.update {
                 it.copy(
                     isRecording = false,
-                    lastErrorMessage = "Microphone permission is required to record."
+                    lastErrorMessage = msg
                 )
             }
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = false,
+                    status = "permission_denied",
+                    isRecording = false,
+                    errorMessage = msg
+                )
+            )
             stopSelf()
             return
         }
@@ -170,7 +255,7 @@ class LoopRecordingService : Service() {
             currentSettings = initialSettings
             sessionStartEpochMs = System.currentTimeMillis()
 
-            val foregroundStarted = runCatching {
+            val fgsResult = runCatching {
                 val notification = buildRecordingNotification(initialSettings)
                 val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -183,15 +268,32 @@ class LoopRecordingService : Service() {
                     notification,
                     fgsType
                 )
-            }.isSuccess
+            }
 
-            if (!foregroundStarted) {
+            if (fgsResult.isFailure) {
+                val fgsErr = fgsResult.exceptionOrNull()
+                val blocked = fgsErr != null && isBackgroundStartRestriction(fgsErr)
+                val msg = if (blocked) {
+                    "Android blocked starting the microphone from the background."
+                } else {
+                    fgsErr?.message ?: "Could not start foreground microphone service."
+                }
                 RecorderRuntimeState.update {
                     it.copy(
                         isRecording = false,
-                        lastErrorMessage = "Could not start foreground microphone service."
+                        lastErrorMessage = msg
                     )
                 }
+                completeTasker(
+                    requestId,
+                    TaskerCommandResult(
+                        success = false,
+                        status = if (blocked) "background_start_blocked" else "start_failed",
+                        isRecording = false,
+                        errorMessage = msg,
+                        backgroundStartBlocked = blocked
+                    )
+                )
                 stopSelf()
                 return@launch
             }
@@ -216,12 +318,22 @@ class LoopRecordingService : Service() {
             )
 
             if (!audioEngine.isRunning()) {
+                val msg = startupError ?: "Unable to start audio capture."
                 RecorderRuntimeState.update {
                     it.copy(
                         isRecording = false,
-                        lastErrorMessage = startupError ?: "Unable to start audio capture."
+                        lastErrorMessage = msg
                     )
                 }
+                completeTasker(
+                    requestId,
+                    TaskerCommandResult(
+                        success = false,
+                        status = "engine_start_failed",
+                        isRecording = false,
+                        errorMessage = msg
+                    )
+                )
                 requestStop()
                 return@launch
             }
@@ -245,6 +357,16 @@ class LoopRecordingService : Service() {
 
             observeLiveSettingsChanges()
             observeUiTelemetryTicker()
+
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = true,
+                    status = "recording_started",
+                    isRecording = true,
+                    isExtendedCapture = false
+                )
+            )
         }
     }
 
@@ -364,8 +486,9 @@ class LoopRecordingService : Service() {
     private suspend fun exportAndRegister(
         titlePrefix: String,
         notify: Boolean,
+        customTitleOverride: String? = null,
         exporter: (File) -> Result<M4aLoopExporter.ExportResult>
-    ): SavedClip? = withContext(NonCancellable) {
+    ): Result<SavedClip> = withContext(NonCancellable) {
         val nowEpochMs = System.currentTimeMillis()
         val (clipId, outputFile) = app.savedClipsRepository.allocateNewExportTarget(nowEpochMs)
         val activeCfg = audioEngine.getActiveConfig()
@@ -374,6 +497,7 @@ class LoopRecordingService : Service() {
 
         exportResult.fold(
             onSuccess = { res ->
+                val cleanedOverride = customTitleOverride?.trim()?.takeIf { it.isNotEmpty() }
                 val savedClip = app.savedClipsRepository.registerSavedClip(
                     id = clipId,
                     audioFile = res.file,
@@ -383,7 +507,9 @@ class LoopRecordingService : Service() {
                     sampleRateHz = activeCfg?.sampleRateHz ?: currentSettings.qualityPreset.sampleRateHz,
                     channelCount = activeCfg?.channelCount ?: currentSettings.qualityPreset.channelCount,
                     bitRateBps = activeCfg?.bitRateBps ?: currentSettings.qualityPreset.bitRateBps,
-                    customTitle = FormattingUtils.buildDefaultClipTitle(nowEpochMs, res.durationMs, titlePrefix)
+                    customTitle = cleanedOverride
+                        ?: FormattingUtils.buildDefaultClipTitle(nowEpochMs, res.durationMs, titlePrefix),
+                    titleManuallyEdited = cleanedOverride != null
                 )
                 app.cloudWorkScheduler.onClipSaved(savedClip.id)
                 RecorderRuntimeState.emitEvent(RecorderRuntimeState.Event.ClipSaved(savedClip))
@@ -393,25 +519,84 @@ class LoopRecordingService : Service() {
                         body = "${savedClip.displayName} · ${FormattingUtils.formatByteSize(savedClip.sizeBytes)}"
                     )
                 }
-                savedClip
+                Result.success(savedClip)
             },
             onFailure = { err ->
                 val msg = err.message ?: "Failed to save clip."
                 RecorderRuntimeState.emitEvent(RecorderRuntimeState.Event.Message(msg))
-                null
+                Result.failure(err)
             }
         )
     }
 
-    private fun saveCurrentLoop(fromNotification: Boolean) {
-        if (!audioEngine.isRunning()) return
+    private fun saveCurrentLoop(
+        fromNotification: Boolean,
+        requestId: String? = null,
+        customTitle: String? = null
+    ) {
+        if (!audioEngine.isRunning()) {
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = false,
+                    status = "not_recording",
+                    isRecording = false,
+                    isExtendedCapture = false,
+                    errorMessage = "LoopRec is not currently recording."
+                )
+            )
+            return
+        }
         serviceScope.launch {
             exportMutex.withLock {
+                if (!audioEngine.isRunning()) {
+                    completeTasker(
+                        requestId,
+                        TaskerCommandResult(
+                            success = false,
+                            status = "not_recording",
+                            isRecording = false,
+                            isExtendedCapture = false,
+                            errorMessage = "LoopRec is not currently recording."
+                        )
+                    )
+                    return@withLock
+                }
                 RecorderRuntimeState.update { it.copy(isSaving = true) }
                 try {
-                    exportAndRegister(titlePrefix = "Loop", notify = fromNotification) { file ->
+                    val saveResult = exportAndRegister(
+                        titlePrefix = "Loop",
+                        notify = fromNotification,
+                        customTitleOverride = customTitle
+                    ) { file ->
                         audioEngine.exportCurrentLoop(file)
                     }
+                    saveResult.fold(
+                        onSuccess = { clip ->
+                            completeTasker(
+                                requestId,
+                                TaskerCommandResult(
+                                    success = true,
+                                    status = "loop_saved",
+                                    isRecording = audioEngine.isRunning(),
+                                    isExtendedCapture = audioEngine.isExtendedCaptureActive(),
+                                    clip = clip.toTaskerClipInfo()
+                                )
+                            )
+                        },
+                        onFailure = { err ->
+                            completeTasker(
+                                requestId,
+                                TaskerCommandResult(
+                                    success = false,
+                                    status = "save_failed",
+                                    isRecording = audioEngine.isRunning(),
+                                    isExtendedCapture = audioEngine.isExtendedCaptureActive(),
+                                    errorMessage = err.message ?: "Failed to save loop."
+                                )
+                            )
+                        }
+                    )
                 } finally {
                     RecorderRuntimeState.update { it.copy(isSaving = false) }
                 }
@@ -423,12 +608,61 @@ class LoopRecordingService : Service() {
     // Extended clip: "Save last X & keep recording"
     // ---------------------------------------------------------------------------------------
 
-    private fun startExtendedClip() {
-        if (!audioEngine.isRunning() || stopRequested) return
+    private fun startExtendedClip(requestId: String? = null) {
+        if (!audioEngine.isRunning() || stopRequested) {
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = false,
+                    status = "not_recording",
+                    isRecording = false,
+                    isExtendedCapture = false,
+                    errorMessage = "LoopRec is not currently recording."
+                )
+            )
+            return
+        }
         serviceScope.launch {
             exportMutex.withLock {
-                if (audioEngine.isExtendedCaptureActive()) return@withLock
-                val preRollUs = audioEngine.beginExtendedCapture() ?: return@withLock
+                if (!audioEngine.isRunning() || stopRequested) {
+                    completeTasker(
+                        requestId,
+                        TaskerCommandResult(
+                            success = false,
+                            status = "not_recording",
+                            isRecording = false,
+                            isExtendedCapture = false,
+                            errorMessage = "LoopRec is not currently recording."
+                        )
+                    )
+                    return@withLock
+                }
+                if (audioEngine.isExtendedCaptureActive()) {
+                    completeTasker(
+                        requestId,
+                        TaskerCommandResult(
+                            success = true,
+                            status = "extended_already_active",
+                            isRecording = true,
+                            isExtendedCapture = true
+                        )
+                    )
+                    return@withLock
+                }
+                val preRollUs = audioEngine.beginExtendedCapture()
+                if (preRollUs == null) {
+                    completeTasker(
+                        requestId,
+                        TaskerCommandResult(
+                            success = false,
+                            status = "no_buffered_audio",
+                            isRecording = audioEngine.isRunning(),
+                            isExtendedCapture = false,
+                            errorMessage = "No buffered audio is available to start an extended clip."
+                        )
+                    )
+                    return@withLock
+                }
                 extendedStartWallMs = System.currentTimeMillis()
                 extendedPreRollMs = preRollUs / 1_000L
                 RecorderRuntimeState.update {
@@ -462,16 +696,69 @@ class LoopRecordingService : Service() {
                         "Saving last ${FormattingUtils.formatClockDuration(extendedPreRollMs)} and continuing — tap Finish to save."
                     )
                 )
+                completeTasker(
+                    requestId,
+                    TaskerCommandResult(
+                        success = true,
+                        status = "extended_capture_started",
+                        isRecording = true,
+                        isExtendedCapture = true
+                    )
+                )
             }
         }
     }
 
-    private fun finishExtendedClip(fromNotification: Boolean) {
+    private fun finishExtendedClip(
+        fromNotification: Boolean,
+        requestId: String? = null,
+        customTitle: String? = null
+    ) {
         serviceScope.launch {
             exportMutex.withLock {
-                if (audioEngine.isExtendedCaptureActive()) {
-                    finishExtendedClipLocked(notify = fromNotification)
+                if (!audioEngine.isExtendedCaptureActive()) {
+                    completeTasker(
+                        requestId,
+                        TaskerCommandResult(
+                            success = false,
+                            status = "no_extended_clip",
+                            isRecording = audioEngine.isRunning(),
+                            isExtendedCapture = false,
+                            errorMessage = "No extended clip is currently active."
+                        )
+                    )
+                    return@withLock
                 }
+                val res = finishExtendedClipLocked(
+                    notify = fromNotification,
+                    customTitleOverride = customTitle
+                )
+                res.fold(
+                    onSuccess = { clip ->
+                        completeTasker(
+                            requestId,
+                            TaskerCommandResult(
+                                success = true,
+                                status = "extended_clip_saved",
+                                isRecording = audioEngine.isRunning(),
+                                isExtendedCapture = false,
+                                clip = clip.toTaskerClipInfo()
+                            )
+                        )
+                    },
+                    onFailure = { err ->
+                        completeTasker(
+                            requestId,
+                            TaskerCommandResult(
+                                success = false,
+                                status = "save_failed",
+                                isRecording = audioEngine.isRunning(),
+                                isExtendedCapture = false,
+                                errorMessage = err.message ?: "Failed to save extended clip."
+                            )
+                        )
+                    }
+                )
             }
         }
     }
@@ -479,15 +766,20 @@ class LoopRecordingService : Service() {
     /** Must be called while holding [exportMutex]. */
     private suspend fun finishExtendedClipLocked(
         notify: Boolean,
-        titlePrefix: String = "Extended Clip"
-    ): SavedClip? {
+        titlePrefix: String = "Extended Clip",
+        customTitleOverride: String? = null
+    ): Result<SavedClip> {
         val capJob = extendedCapJob
         extendedCapJob = null
         if (capJob != null && capJob !== currentCoroutineContext()[Job]) capJob.cancel()
 
         RecorderRuntimeState.update { it.copy(isSaving = true) }
         return try {
-            exportAndRegister(titlePrefix = titlePrefix, notify = notify) { file ->
+            exportAndRegister(
+                titlePrefix = titlePrefix,
+                notify = notify,
+                customTitleOverride = customTitleOverride
+            ) { file ->
                 audioEngine.finishExtendedCapture(file)
             }
         } finally {
@@ -500,10 +792,22 @@ class LoopRecordingService : Service() {
         }
     }
 
-    private fun discardExtendedClip() {
+    private fun discardExtendedClip(requestId: String? = null) {
         serviceScope.launch {
             exportMutex.withLock {
-                if (!audioEngine.isExtendedCaptureActive()) return@withLock
+                if (!audioEngine.isExtendedCaptureActive()) {
+                    completeTasker(
+                        requestId,
+                        TaskerCommandResult(
+                            success = false,
+                            status = "no_extended_clip",
+                            isRecording = audioEngine.isRunning(),
+                            isExtendedCapture = false,
+                            errorMessage = "No extended clip is currently active."
+                        )
+                    )
+                    return@withLock
+                }
                 extendedCapJob?.cancel()
                 extendedCapJob = null
                 audioEngine.cancelExtendedCapture()
@@ -514,6 +818,15 @@ class LoopRecordingService : Service() {
                 }
                 RecorderRuntimeState.emitEvent(
                     RecorderRuntimeState.Event.Message("Clip discarded. Loop recording continues.")
+                )
+                completeTasker(
+                    requestId,
+                    TaskerCommandResult(
+                        success = true,
+                        status = "extended_clip_discarded",
+                        isRecording = audioEngine.isRunning(),
+                        isExtendedCapture = false
+                    )
                 )
             }
         }
@@ -536,14 +849,14 @@ class LoopRecordingService : Service() {
                     savedSomething = finishExtendedClipLocked(
                         notify = false,
                         titlePrefix = "Low-Battery Clip"
-                    ) != null
+                    ).isSuccess
                 } else if (currentSettings.autoSaveOnLowBatteryStop &&
                     audioEngine.getBufferStats().bufferedDurationMs >= 1_000L
                 ) {
                     savedSomething = exportAndRegister(
                         titlePrefix = "Low-Battery AutoSave",
                         notify = false
-                    ) { file -> audioEngine.exportCurrentLoop(file) } != null
+                    ) { file -> audioEngine.exportCurrentLoop(file) }.isSuccess
                 }
             }
             postSavedClipNotification(
@@ -562,16 +875,53 @@ class LoopRecordingService : Service() {
      * Stops recording. If an extended clip is in progress it is finished and saved first so
      * the user never loses it by tapping Stop.
      */
-    private fun requestStop() {
-        if (stopRequested) return
+    private fun requestStop(requestId: String? = null) {
+        if (!audioEngine.isRunning() && !audioEngine.isExtendedCaptureActive() && !stopRequested) {
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = true,
+                    status = "already_stopped",
+                    isRecording = false,
+                    isExtendedCapture = false
+                )
+            )
+            stopSelf()
+            return
+        }
+        if (stopRequested) {
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = true,
+                    status = "stopping",
+                    isRecording = false,
+                    isExtendedCapture = false
+                )
+            )
+            return
+        }
         stopRequested = true
         serviceScope.launch {
+            var savedClip: SavedClip? = null
             exportMutex.withLock {
                 if (audioEngine.isExtendedCaptureActive()) {
-                    finishExtendedClipLocked(notify = !RecorderRuntimeState.uiVisible.value)
+                    savedClip = finishExtendedClipLocked(
+                        notify = !RecorderRuntimeState.uiVisible.value
+                    ).getOrNull()
                 }
             }
             teardownAndStopSelf()
+            completeTasker(
+                requestId,
+                TaskerCommandResult(
+                    success = true,
+                    status = "stopped",
+                    isRecording = false,
+                    isExtendedCapture = false,
+                    clip = savedClip?.toTaskerClipInfo()
+                )
+            )
         }
     }
 
@@ -783,6 +1133,25 @@ class LoopRecordingService : Service() {
         }
     }
 
+    private fun completeTasker(requestId: String?, result: TaskerCommandResult) {
+        if (requestId.isNullOrBlank()) return
+        pendingTaskerRequests.remove(requestId)
+        TaskerCommandBus.complete(requestId, result)
+    }
+
+    private fun isBackgroundStartRestriction(error: Throwable): Boolean {
+        if (error is SecurityException) return true
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            error is ForegroundServiceStartNotAllowedException
+    }
+
+    private fun SavedClip.toTaskerClipInfo(): TaskerClipInfo = TaskerClipInfo(
+        id = id,
+        displayName = displayName,
+        filePath = file.absolutePath,
+        durationMs = durationMs
+    )
+
     override fun onDestroy() {
         unregisterSystemReceivers()
         if (audioEngine.isRunning()) {
@@ -791,6 +1160,28 @@ class LoopRecordingService : Service() {
         audioEngine.cancelExtendedCapture()
         audioEngine.clearBuffer()
         releaseWakeLockSafely()
+
+        val remaining = synchronized(pendingTaskerRequests) {
+            val copy = pendingTaskerRequests.toList()
+            pendingTaskerRequests.clear()
+            copy
+        }
+        remaining.forEach { requestId ->
+            TaskerCommandBus.complete(
+                requestId,
+                TaskerCommandResult(
+                    success = false,
+                    status = "service_destroyed",
+                    isRecording = false,
+                    isExtendedCapture = false,
+                    errorMessage = "LoopRec recording service stopped before completing the action."
+                )
+            )
+        }
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -803,6 +1194,14 @@ class LoopRecordingService : Service() {
         const val ACTION_SAVE_AND_CONTINUE = "com.basilyok.looprec.action.SAVE_AND_CONTINUE"
         const val ACTION_FINISH_CLIP = "com.basilyok.looprec.action.FINISH_CLIP"
         const val ACTION_DISCARD_CLIP = "com.basilyok.looprec.action.DISCARD_CLIP"
+
+        const val EXTRA_TASKER_REQUEST_ID = "extra_tasker_request_id"
+        const val EXTRA_CUSTOM_TITLE = "extra_custom_title"
+
+        @Volatile
+        private var activeInstance: LoopRecordingService? = null
+
+        fun isRunningNow(): Boolean = activeInstance?.audioEngine?.isRunning() == true
 
         /** Safety cap so a forgotten extended clip cannot fill storage indefinitely. */
         private const val EXTENDED_CLIP_MAX_MS = 4L * 60L * 60L * 1_000L
@@ -824,6 +1223,30 @@ class LoopRecordingService : Service() {
                 action = ACTION_START
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startRecordingForTasker(context: Context, requestId: String) {
+            val intent = Intent(context, LoopRecordingService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_TASKER_REQUEST_ID, requestId)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun sendTaskerCommand(
+            context: Context,
+            actionName: String,
+            requestId: String,
+            customTitle: String? = null
+        ) {
+            val intent = Intent(context, LoopRecordingService::class.java).apply {
+                action = actionName
+                putExtra(EXTRA_TASKER_REQUEST_ID, requestId)
+                if (!customTitle.isNullOrBlank()) {
+                    putExtra(EXTRA_CUSTOM_TITLE, customTitle.trim())
+                }
+            }
+            context.startService(intent)
         }
 
         fun stopRecording(context: Context) {
