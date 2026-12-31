@@ -30,7 +30,10 @@ data class LoopSettings(
     val safTreeUri: String = "",
     val safFolderDisplayName: String = "",
     // Recently entered speaker names for quick rename chips
-    val recentSpeakerNames: List<String> = emptyList()
+    val recentSpeakerNames: List<String> = emptyList(),
+    // Automatic on-open GitHub release update check preferences
+    val autoCheckUpdatesOnLaunch: Boolean = true,
+    val skippedUpdateVersionTag: String = ""
 ) {
     val clampedLoopSeconds: Int
         get() = loopDurationSeconds.coerceIn(MIN_LOOP_SECONDS, MAX_LOOP_SECONDS)

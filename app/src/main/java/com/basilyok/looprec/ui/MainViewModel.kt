@@ -22,17 +22,24 @@ import com.basilyok.looprec.service.LoopRecordingService
 import com.basilyok.looprec.service.RecorderRuntimeState
 import com.basilyok.looprec.sync.DriveAuthOutcome
 import com.basilyok.looprec.sync.SyncUiStatus
+import com.basilyok.looprec.update.AppUpdateInfo
+import com.basilyok.looprec.update.UpdateUiState
 import com.basilyok.looprec.util.FormattingUtils
 import com.basilyok.looprec.voiceprint.VoiceprintModelManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -46,6 +53,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val driveAuthManager = app.googleDriveAuthManager
     private val syncEngine = app.syncEngine
     private val scheduler = app.cloudWorkScheduler
+    private val appUpdateManager = app.appUpdateManager
     private val playbackController = ClipPlaybackController(viewModelScope)
 
     val settings: StateFlow<LoopSettings> = settingsRepository.settingsFlow.stateIn(
@@ -62,6 +70,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val knownSpeakers: StateFlow<List<KnownSpeakerProfile>> = knownSpeakersRepository.profilesFlow
     val voiceprintModelState: StateFlow<VoiceprintModelManager.ModelState> = voiceprintModelManager.state
     val syncStatus: StateFlow<SyncUiStatus> = syncEngine.status
+    val updateState: StateFlow<UpdateUiState> = appUpdateManager.state
+
+    private val _autoInstallEvents = MutableSharedFlow<File>(extraBufferCapacity = 1)
+    val autoInstallEvents: SharedFlow<File> = _autoInstallEvents.asSharedFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -78,6 +90,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val downloadingClipIds: StateFlow<Set<String>> = _downloadingClipIds.asStateFlow()
 
     private var lastForegroundPullMs: Long = 0L
+    private var lastAutoUpdateCheckMs: Long = 0L
+    private var updateDownloadJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -95,12 +109,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         val now = System.currentTimeMillis()
-        if (now - lastForegroundPullMs < 60_000L) return
-        val s = settings.value
-        if (s.googleDriveSyncEnabled || (s.safSyncEnabled && s.safTreeUri.isNotBlank())) {
-            lastForegroundPullMs = now
-            scheduler.enqueuePullAll()
+        if (now - lastForegroundPullMs >= 60_000L) {
+            val s = settings.value
+            if (s.googleDriveSyncEnabled || (s.safSyncEnabled && s.safTreeUri.isNotBlank())) {
+                lastForegroundPullMs = now
+                scheduler.enqueuePullAll()
+            }
         }
+
+        if (lastAutoUpdateCheckMs == 0L || now - lastAutoUpdateCheckMs >= AUTO_UPDATE_CHECK_COOLDOWN_MS) {
+            lastAutoUpdateCheckMs = now
+            viewModelScope.launch {
+                val persisted = settingsRepository.settingsFlow.first()
+                if (persisted.autoCheckUpdatesOnLaunch) {
+                    appUpdateManager.checkForUpdates(
+                        manual = false,
+                        skippedVersionTag = persisted.skippedUpdateVersionTag
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- GitHub App Updates ----
+    fun setAutoCheckUpdatesOnLaunch(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAutoCheckUpdatesOnLaunch(enabled)
+        if (enabled) {
+            appUpdateManager.checkForUpdates(
+                manual = false,
+                skippedVersionTag = settings.value.skippedUpdateVersionTag
+            )
+        }
+    }
+
+    fun checkForUpdatesManually() = viewModelScope.launch {
+        val res = appUpdateManager.checkForUpdates(manual = true)
+        res.fold(
+            onSuccess = { info ->
+                if (info == null) {
+                    emitMessage("LoopRec is up to date.")
+                } else {
+                    settingsRepository.setSkippedUpdateVersionTag("")
+                }
+            },
+            onFailure = { err ->
+                emitMessage(err.message ?: "Could not check GitHub for updates.")
+            }
+        )
+    }
+
+    fun downloadAndInstallUpdate(info: AppUpdateInfo) {
+        if (updateDownloadJob?.isActive == true) return
+        updateDownloadJob = viewModelScope.launch {
+            val res = appUpdateManager.downloadUpdate(info)
+            res.onSuccess { apkFile ->
+                if (appUpdateManager.canRequestPackageInstalls(app)) {
+                    appUpdateManager.markAwaitingInstallPermission(false)
+                    _autoInstallEvents.tryEmit(apkFile)
+                } else {
+                    appUpdateManager.markAwaitingInstallPermission(true)
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+    }
+
+    fun dismissUpdatePromptForSession() {
+        appUpdateManager.dismissPromptForSession()
+    }
+
+    fun reopenUpdatePrompt() {
+        appUpdateManager.reopenPromptIfAvailable()
+    }
+
+    fun skipUpdateVersion(tagName: String) = viewModelScope.launch {
+        settingsRepository.setSkippedUpdateVersionTag(tagName)
+        appUpdateManager.dismissPromptForSession()
+        emitMessage("Skipped $tagName (you can still install it anytime in Settings → App Updates).")
+    }
+
+    fun canRequestPackageInstalls(): Boolean = appUpdateManager.canRequestPackageInstalls(app)
+
+    fun buildUnknownSourcesSettingsIntent(): Intent =
+        appUpdateManager.buildUnknownSourcesSettingsIntent(app)
+
+    fun buildInstallApkIntent(apkFile: File): Intent {
+        appUpdateManager.markAwaitingInstallPermission(false)
+        return appUpdateManager.buildInstallApkIntent(app, apkFile)
+    }
+
+    companion object {
+        private const val AUTO_UPDATE_CHECK_COOLDOWN_MS = 15L * 60L * 1_000L
     }
 
     // ---- Loop recorder controls ----

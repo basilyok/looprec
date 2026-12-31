@@ -3,4 +3,7 @@
     <files-path
         name="saved_loops"
         path="saved_loops/" />
+    <cache-path
+        name="apk_updates"
+        path="apk_updates/" />
 </paths>

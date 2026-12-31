@@ -11,6 +11,7 @@ import com.basilyok.looprec.sync.GoogleDriveApiClient
 import com.basilyok.looprec.sync.GoogleDriveAuthManager
 import com.basilyok.looprec.sync.SafFolderSyncClient
 import com.basilyok.looprec.sync.SyncEngine
+import com.basilyok.looprec.update.AppUpdateManager
 import com.basilyok.looprec.voiceprint.SpeakerVoiceprintEngine
 import com.basilyok.looprec.voiceprint.VoiceprintModelManager
 import com.basilyok.looprec.work.CloudWorkScheduler
@@ -44,6 +45,9 @@ class LoopRecApplication : Application() {
     lateinit var cloudWorkScheduler: CloudWorkScheduler
         private set
 
+    lateinit var appUpdateManager: AppUpdateManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
         settingsRepository = LoopSettingsRepository(this)
@@ -69,6 +73,7 @@ class LoopRecApplication : Application() {
             settingsRepository = settingsRepository,
             credentialsStore = secureCredentialsStore
         )
+        appUpdateManager = AppUpdateManager(this)
         createNotificationChannels()
     }
 

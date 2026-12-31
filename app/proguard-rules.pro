@@ -8,16 +8,23 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** { kotlinx.serialization.KSerializer serializer(...); }
 -keep,includedescriptorclasses class com.basilyok.looprec.model.**$$serializer { *; }
 -keep,includedescriptorclasses class com.basilyok.looprec.data.**$$serializer { *; }
+-keep,includedescriptorclasses class com.basilyok.looprec.update.**$$serializer { *; }
 -keepclassmembers class com.basilyok.looprec.model.** {
     *** Companion;
 }
 -keepclassmembers class com.basilyok.looprec.data.** {
     *** Companion;
 }
+-keepclassmembers class com.basilyok.looprec.update.** {
+    *** Companion;
+}
 -keepclasseswithmembers class com.basilyok.looprec.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclasseswithmembers class com.basilyok.looprec.data.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclasseswithmembers class com.basilyok.looprec.update.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep @kotlinx.serialization.Serializable class com.basilyok.looprec.** { *; }

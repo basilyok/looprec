@@ -20,6 +20,7 @@ LoopRec is a battery-conscious Android audio dashcam that continuously maintains
   - Ask-on-delete ("This device only" vs "Delete everywhere") plus per-clip **Remove download** and **Free Up Audio** storage management.
   - Defaults to **Wi-Fi only** for cloud jobs, with optional cellular and charging toggles.
 - **Built-In Saved Loops Library**: Play, scrub, search, rename, delete, share via `FileProvider`, or export `.m4a` and transcript files to device storage via Android's Storage Access Framework.
+- **Automatic GitHub Self-Updates**: Checks GitHub Releases automatically when opened (zero background polling while closed), verifies downloaded `.apk` packages against GitHub's SHA-256 asset digest, guides one-time *Install unknown apps* permission if needed, and launches Android's native package updater.
 
 ## Battery Optimization Architecture
 

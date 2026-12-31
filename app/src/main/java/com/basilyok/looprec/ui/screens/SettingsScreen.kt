@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.SettingsApplications
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Transcribe
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.basilyok.looprec.BuildConfig
 import com.basilyok.looprec.data.CredentialsSummary
 import com.basilyok.looprec.model.AudioQualityPreset
 import com.basilyok.looprec.model.KnownSpeakerProfile
@@ -76,6 +78,8 @@ import com.basilyok.looprec.model.LoopSettings
 import com.basilyok.looprec.model.SummaryProvider
 import com.basilyok.looprec.model.TranscriptionProvider
 import com.basilyok.looprec.sync.SyncUiStatus
+import com.basilyok.looprec.update.AppUpdateInfo
+import com.basilyok.looprec.update.UpdateUiState
 import com.basilyok.looprec.util.FormattingUtils
 import com.basilyok.looprec.util.TranscriptFormatter
 import com.basilyok.looprec.voiceprint.VoiceprintModelManager
@@ -129,6 +133,11 @@ fun SettingsScreen(
     isIgnoringBatteryOptimizations: Boolean,
     onOpenOverlayPermissionSettings: () -> Unit,
     onOpenSystemAppBatterySettings: () -> Unit,
+    updateState: UpdateUiState,
+    onAutoCheckUpdatesChanged: (Boolean) -> Unit,
+    onCheckForUpdatesNow: () -> Unit,
+    onOpenAvailableUpdate: (AppUpdateInfo) -> Unit,
+    onInstallReadyUpdate: (UpdateUiState.ReadyToInstall) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1040,6 +1049,96 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // Card 8: App Updates (GitHub Releases)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.SystemUpdateAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "App Updates",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                SettingSwitchRow(
+                    title = "Check for Updates When Opened",
+                    subtitle = "Automatically checks GitHub Releases on launch and prompts to download & update (zero background polling while closed).",
+                    checked = settings.autoCheckUpdatesOnLaunch,
+                    onCheckedChange = onAutoCheckUpdatesChanged
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                when (updateState) {
+                    is UpdateUiState.Available -> {
+                        val info = updateState.info
+                        Button(
+                            onClick = { onOpenAvailableUpdate(info) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Download & Update to ${info.tagName}")
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    is UpdateUiState.ReadyToInstall -> {
+                        Button(
+                            onClick = { onInstallReadyUpdate(updateState) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Install Downloaded Update (${updateState.info.tagName})")
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    else -> Unit
+                }
+
+                val isChecking = updateState is UpdateUiState.Checking
+                val isDownloading = updateState is UpdateUiState.Downloading
+                OutlinedButton(
+                    onClick = onCheckForUpdatesNow,
+                    enabled = !isChecking && !isDownloading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        when {
+                            isChecking -> "Checking GitHub Releases…"
+                            isDownloading -> "Downloading Update…"
+                            else -> "Check for Updates Now"
+                        }
+                    )
+                }
             }
         }
     }

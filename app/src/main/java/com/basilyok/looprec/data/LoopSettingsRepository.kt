@@ -68,7 +68,9 @@ class LoopSettingsRepository(private val context: Context) {
                 safSyncEnabled = prefs[KEY_SAF_SYNC_ENABLED] ?: false,
                 safTreeUri = prefs[KEY_SAF_TREE_URI].orEmpty(),
                 safFolderDisplayName = prefs[KEY_SAF_FOLDER_DISPLAY_NAME].orEmpty(),
-                recentSpeakerNames = recentList
+                recentSpeakerNames = recentList,
+                autoCheckUpdatesOnLaunch = prefs[KEY_AUTO_CHECK_UPDATES_ON_LAUNCH] ?: true,
+                skippedUpdateVersionTag = prefs[KEY_SKIPPED_UPDATE_VERSION_TAG].orEmpty()
             )
         }
 
@@ -218,6 +220,18 @@ class LoopSettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setAutoCheckUpdatesOnLaunch(enabled: Boolean) {
+        context.loopSettingsDataStore.edit { prefs ->
+            prefs[KEY_AUTO_CHECK_UPDATES_ON_LAUNCH] = enabled
+        }
+    }
+
+    suspend fun setSkippedUpdateVersionTag(tag: String) {
+        context.loopSettingsDataStore.edit { prefs ->
+            prefs[KEY_SKIPPED_UPDATE_VERSION_TAG] = tag.trim()
+        }
+    }
+
     companion object {
         private val KEY_LOOP_DURATION_SECONDS = intPreferencesKey("loop_duration_seconds")
         private val KEY_QUALITY_PRESET = stringPreferencesKey("quality_preset")
@@ -246,5 +260,7 @@ class LoopSettingsRepository(private val context: Context) {
         private val KEY_SAF_FOLDER_DISPLAY_NAME = stringPreferencesKey("saf_folder_display_name")
 
         private val KEY_RECENT_SPEAKER_NAMES = stringPreferencesKey("recent_speaker_names")
+        private val KEY_AUTO_CHECK_UPDATES_ON_LAUNCH = booleanPreferencesKey("auto_check_updates_on_launch")
+        private val KEY_SKIPPED_UPDATE_VERSION_TAG = stringPreferencesKey("skipped_update_version_tag")
     }
 }

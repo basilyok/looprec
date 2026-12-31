@@ -59,15 +59,18 @@ import com.basilyok.looprec.model.TranscriptExportFormat
 import com.basilyok.looprec.service.RecorderRuntimeState
 import com.basilyok.looprec.sync.DriveAuthOutcome
 import com.basilyok.looprec.ui.MainViewModel
+import com.basilyok.looprec.ui.components.AppUpdateDialogHost
 import com.basilyok.looprec.ui.screens.ClipDetailScreen
 import com.basilyok.looprec.ui.screens.RecorderScreen
 import com.basilyok.looprec.ui.screens.SavedClipsScreen
 import com.basilyok.looprec.ui.screens.SettingsScreen
 import com.basilyok.looprec.ui.theme.LoopRecTheme
+import com.basilyok.looprec.update.UpdateUiState
 import com.basilyok.looprec.util.FormattingUtils
 import com.basilyok.looprec.util.TranscriptFormatter
 import com.basilyok.looprec.voiceprint.VoiceprintModelManager
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -112,6 +115,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val downloadingClipIds by viewModel.downloadingClipIds.collectAsStateWithLifecycle()
     val driveSetupPromptReason by viewModel.driveSetupPromptReason.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.RECORDER) }
     var selectedClipId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -134,12 +138,34 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                 ?.isIgnoringBatteryOptimizations(context.packageName) == true
         )
     }
+    var canInstallPackages by remember {
+        mutableStateOf(viewModel.canRequestPackageInstalls())
+    }
     var clipPendingDocumentExport by remember { mutableStateOf<SavedClip?>(null) }
     var transcriptPendingExport by remember { mutableStateOf<Pair<SavedClip, TranscriptExportFormat>?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Inform foreground service when UI enters/leaves screen & trigger debounced pull sync on open
+    val launchApkInstaller: (File) -> Unit = { apkFile ->
+        runCatching {
+            context.startActivity(viewModel.buildInstallApkIntent(apkFile))
+        }.onFailure { err ->
+            viewModel.emitMessage(err.message ?: "Unable to open Android package installer.")
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val allowed = viewModel.canRequestPackageInstalls()
+        canInstallPackages = allowed
+        val ready = viewModel.updateState.value as? UpdateUiState.ReadyToInstall
+        if (allowed && ready != null) {
+            launchApkInstaller(ready.apkFile)
+        }
+    }
+
+    // Inform foreground service when UI enters/leaves screen & trigger debounced pull sync / update check on open
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -152,6 +178,7 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                     hasOverlayPermission = Settings.canDrawOverlays(context)
                     isIgnoringBatteryOptimizations = context.getSystemService(PowerManager::class.java)
                         ?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    canInstallPackages = viewModel.canRequestPackageInstalls()
                     viewModel.onAppForegrounded()
                 }
                 Lifecycle.Event.ON_STOP -> {
@@ -249,6 +276,15 @@ private fun LoopRecApp(viewModel: MainViewModel) {
     }
 
     LaunchedEffect(viewModel) {
+        viewModel.autoInstallEvents.collect { apkFile ->
+            canInstallPackages = viewModel.canRequestPackageInstalls()
+            if (canInstallPackages) {
+                launchApkInstaller(apkFile)
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
                 is RecorderRuntimeState.Event.ClipSaved -> {
@@ -273,6 +309,24 @@ private fun LoopRecApp(viewModel: MainViewModel) {
             }
         }
     }
+
+    AppUpdateDialogHost(
+        updateState = updateState,
+        isRecording = snapshot.isRecording,
+        canInstallPackages = canInstallPackages,
+        onDownloadAndUpdate = viewModel::downloadAndInstallUpdate,
+        onCancelDownload = viewModel::cancelUpdateDownload,
+        onInstallReadyApk = launchApkInstaller,
+        onRequestUnknownSourcesPermission = {
+            runCatching {
+                unknownSourcesLauncher.launch(viewModel.buildUnknownSourcesSettingsIntent())
+            }.onFailure { err ->
+                viewModel.emitMessage(err.message ?: "Unable to open Install Unknown Apps settings.")
+            }
+        },
+        onDismissForSession = viewModel::dismissUpdatePromptForSession,
+        onSkipVersion = viewModel::skipUpdateVersion
+    )
 
     val selectedClip = selectedClipId?.let { id -> savedClips.firstOrNull { it.id == id } }
     if (selectedClip != null) {
@@ -545,6 +599,26 @@ private fun LoopRecApp(viewModel: MainViewModel) {
                             Uri.fromParts("package", context.packageName, null)
                         )
                         runCatching { context.startActivity(detailsIntent) }
+                    },
+                    updateState = updateState,
+                    onAutoCheckUpdatesChanged = viewModel::setAutoCheckUpdatesOnLaunch,
+                    onCheckForUpdatesNow = viewModel::checkForUpdatesManually,
+                    onOpenAvailableUpdate = { info ->
+                        viewModel.reopenUpdatePrompt()
+                        viewModel.downloadAndInstallUpdate(info)
+                    },
+                    onInstallReadyUpdate = { ready ->
+                        if (viewModel.canRequestPackageInstalls()) {
+                            launchApkInstaller(ready.apkFile)
+                        } else {
+                            runCatching {
+                                unknownSourcesLauncher.launch(viewModel.buildUnknownSourcesSettingsIntent())
+                            }.onFailure { err ->
+                                viewModel.emitMessage(
+                                    err.message ?: "Unable to open Install Unknown Apps settings."
+                                )
+                            }
+                        }
                     },
                     onNotify = viewModel::emitMessage,
                     modifier = Modifier.padding(innerPadding)
