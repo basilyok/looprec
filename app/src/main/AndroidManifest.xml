@@ -39,6 +39,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Redirect handler for optional custom Google OAuth PKCE flow. -->
@@ -67,7 +70,29 @@
             android:taskAffinity=""
             android:theme="@style/Theme.LoopRec.Translucent" />
 
-        <!-- Locale / Tasker / MacroDroid / Automate plugin configuration activities. -->
+        <!-- Headless zero-config direct action runner for App Shortcuts & direct automation intents. -->
+        <activity
+            android:name=".tasker.TaskerDirectActionActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.LoopRec.Translucent" />
+
+        <!-- 1-tap CREATE_SHORTCUT picker for Tasker (App -> Shortcut -> LoopRec), MacroDroid, Automate, & launchers. -->
+        <activity
+            android:name=".tasker.CreateLoopRecShortcutActivity"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.LoopRec">
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Locale / Tasker / MacroDroid / Automate plugin configuration (& direct launch) activities. -->
         <activity
             android:name=".tasker.TaskerControlConfigActivity"
             android:exported="true"
@@ -81,6 +106,9 @@
         <activity
             android:name=".tasker.StartRecordingTaskerActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:icon="@mipmap/ic_launcher"
             android:label="@string/tasker_action_start"
             android:theme="@style/Theme.LoopRec.Translucent">
@@ -91,6 +119,9 @@
         <activity
             android:name=".tasker.SaveLoopTaskerActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:icon="@mipmap/ic_launcher"
             android:label="@string/tasker_action_save_loop"
             android:theme="@style/Theme.LoopRec.Translucent">
@@ -101,6 +132,9 @@
         <activity
             android:name=".tasker.SaveAndContinueTaskerActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:icon="@mipmap/ic_launcher"
             android:label="@string/tasker_action_save_continue"
             android:theme="@style/Theme.LoopRec.Translucent">
@@ -111,6 +145,9 @@
         <activity
             android:name=".tasker.FinishClipTaskerActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:icon="@mipmap/ic_launcher"
             android:label="@string/tasker_action_finish_clip"
             android:theme="@style/Theme.LoopRec.Translucent">
@@ -121,6 +158,9 @@
         <activity
             android:name=".tasker.DiscardClipTaskerActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:icon="@mipmap/ic_launcher"
             android:label="@string/tasker_action_discard_clip"
             android:theme="@style/Theme.LoopRec.Translucent">
@@ -131,6 +171,9 @@
         <activity
             android:name=".tasker.ResetLoopTaskerActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:icon="@mipmap/ic_launcher"
             android:label="@string/tasker_action_reset_loop"
             android:theme="@style/Theme.LoopRec.Translucent">
@@ -141,6 +184,9 @@
         <activity
             android:name=".tasker.StopRecordingTaskerActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
             android:icon="@mipmap/ic_launcher"
             android:label="@string/tasker_action_stop"
             android:theme="@style/Theme.LoopRec.Translucent">
@@ -149,13 +195,21 @@
             </intent-filter>
         </activity>
 
-        <!-- Single FIRE_SETTING BroadcastReceiver required by Locale/Tasker plugin protocol. -->
+        <!-- Single FIRE_SETTING + direct zero-extra action BroadcastReceiver. -->
         <receiver
             android:name=".tasker.TaskerPluginReceiver"
             android:exported="true"
             tools:ignore="ExportedReceiver">
             <intent-filter>
                 <action android:name="com.twofortyfouram.locale.intent.action.FIRE_SETTING" />
+                <action android:name="com.basilyok.looprec.action.START" />
+                <action android:name="com.basilyok.looprec.action.SAVE_LOOP" />
+                <action android:name="com.basilyok.looprec.action.SAVE_AND_CONTINUE" />
+                <action android:name="com.basilyok.looprec.action.FINISH_CLIP" />
+                <action android:name="com.basilyok.looprec.action.DISCARD_CLIP" />
+                <action android:name="com.basilyok.looprec.action.CLEAR_BUFFER" />
+                <action android:name="com.basilyok.looprec.action.RESET_LOOP" />
+                <action android:name="com.basilyok.looprec.action.STOP" />
             </intent-filter>
         </receiver>
 

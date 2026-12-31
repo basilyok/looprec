@@ -383,20 +383,50 @@ private fun TaskerControlConfigScreen(
 }
 
 /**
- * Base class for zero-click Tasker plugin actions that immediately configure themselves
- * and return `RESULT_OK` without presenting UI.
+ * Base class for zero-input Tasker actions:
+ * - When opened via Locale/Tasker `EDIT_SETTING` (`Plugin -> LoopRec`), immediately returns
+ *   `RESULT_OK` using current app settings with zero form/UI and zero window transition flash.
+ * - When launched directly (e.g. Tasker `App -> Launch App -> long-press LoopRec`), executes
+ *   the action immediately using current app settings and closes silently.
  */
 abstract class QuickTaskerActionConfigActivity(
     private val action: TaskerControlAction
 ) : ComponentActivity() {
+
+    private var directDispatched = false
+
+    private val isPluginConfigRequest: Boolean
+        get() = intent?.action == TaskerProtocol.ACTION_EDIT_SETTING || callingActivity != null
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        TaskerDirectActionActivity.disableActivityTransitions(this)
         super.onCreate(savedInstanceState)
-        val resultIntent = TaskerProtocol.buildConfigResultIntent(
-            actionValue = action.id,
-            blurb = action.blurb
+
+        if (isPluginConfigRequest) {
+            val resultIntent = TaskerProtocol.buildConfigResultIntent(
+                actionValue = action.id,
+                blurb = action.blurb
+            )
+            setResult(Activity.RESULT_OK, resultIntent)
+            TaskerDirectActionActivity.finishActivitySilently(this)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isPluginConfigRequest || directDispatched) return
+        directDispatched = true
+
+        TaskerDirectActionActivity.executeFromForegroundActivity(
+            activity = this,
+            action = action,
+            onFinish = { TaskerDirectActionActivity.finishActivitySilently(this) }
         )
-        setResult(Activity.RESULT_OK, resultIntent)
-        finish()
     }
 }
 

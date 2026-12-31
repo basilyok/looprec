@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="start_recording"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_short_start"
+        android:shortcutLongLabel="@string/tasker_action_start">
+        <intent
+            android:action="com.basilyok.looprec.shortcut.start_recording"
+            android:targetPackage="com.basilyok.looprec"
+            android:targetClass="com.basilyok.looprec.tasker.TaskerDirectActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="save_loop"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_short_save"
+        android:shortcutLongLabel="@string/tasker_action_save_loop">
+        <intent
+            android:action="com.basilyok.looprec.shortcut.save_loop"
+            android:targetPackage="com.basilyok.looprec"
+            android:targetClass="com.basilyok.looprec.tasker.TaskerDirectActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="save_and_continue"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_short_save_keep"
+        android:shortcutLongLabel="@string/shortcut_long_save_keep">
+        <intent
+            android:action="com.basilyok.looprec.shortcut.save_and_continue"
+            android:targetPackage="com.basilyok.looprec"
+            android:targetClass="com.basilyok.looprec.tasker.TaskerDirectActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="stop_recording"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_short_stop"
+        android:shortcutLongLabel="@string/tasker_action_stop">
+        <intent
+            android:action="com.basilyok.looprec.shortcut.stop_recording"
+            android:targetPackage="com.basilyok.looprec"
+            android:targetClass="com.basilyok.looprec.tasker.TaskerDirectActionActivity" />
+    </shortcut>
+</shortcuts>

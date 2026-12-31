@@ -10,12 +10,18 @@
     <string name="notif_action_finish_clip">Finish Clip</string>
     <string name="notif_action_stop_save">Stop &amp; Save</string>
 
-    <string name="tasker_action_control">LoopRec Control</string>
-    <string name="tasker_action_start">Start Recording</string>
-    <string name="tasker_action_save_loop">Save Loop</string>
-    <string name="tasker_action_save_continue">Save &amp; Continue</string>
-    <string name="tasker_action_finish_clip">Finish Clip</string>
+    <string name="tasker_action_control">LoopRec Control (Custom)</string>
+    <string name="tasker_action_start">Start Loop Recording</string>
+    <string name="tasker_action_save_loop">Save Buffered</string>
+    <string name="tasker_action_save_continue">Save Buffered &amp; Keep Recording</string>
+    <string name="tasker_action_finish_clip">Finish &amp; Save Clip</string>
     <string name="tasker_action_discard_clip">Discard Clip</string>
     <string name="tasker_action_reset_loop">Reset Loop</string>
     <string name="tasker_action_stop">Stop Recording</string>
+
+    <string name="shortcut_short_start">Start Loop</string>
+    <string name="shortcut_short_save">Save Loop</string>
+    <string name="shortcut_short_save_keep">Save &amp; Keep</string>
+    <string name="shortcut_long_save_keep">Save Buffered &amp; Keep</string>
+    <string name="shortcut_short_stop">Stop</string>
 </resources>

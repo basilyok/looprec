@@ -20,7 +20,7 @@ class TaskerPluginReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context?, intent: Intent?) {
         if (context == null || intent == null) return
-        if (intent.action != TaskerProtocol.ACTION_FIRE_SETTING) return
+        if (!TaskerProtocol.isSupportedReceiverIntentAction(intent.action)) return
 
         val appContext = context.applicationContext
         val (rawAction, customTitle) = TaskerProtocol.extractActionConfig(intent)

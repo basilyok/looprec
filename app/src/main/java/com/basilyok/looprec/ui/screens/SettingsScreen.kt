@@ -894,7 +894,8 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Exposes standard Locale/Tasker plugin actions (compatible with Tasker, MacroDroid, and Automate) under Action → Plugin → LoopRec:",
+                    text = "Simple Mode (1 tap, zero config — uses current app settings): in Tasker choose App → Shortcut → LoopRec (or App → Launch App → long-press LoopRec).\n\n" +
+                        "Plugin Mode (returns %looprec_* variables): choose Plugin → LoopRec, then tap Configuration ✏️ once (auto-fills instantly; use LoopRec Control for custom titles/%variables).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -906,14 +907,14 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(
-                        "Start Recording",
-                        "Save Loop",
-                        "Save & Continue",
-                        "Finish Clip",
+                        "Start Loop Recording",
+                        "Save Buffered",
+                        "Save Buffered & Keep Recording",
+                        "Finish & Save Clip",
                         "Discard Clip",
                         "Reset Loop",
                         "Stop Recording",
-                        "LoopRec Control"
+                        "LoopRec Control (Custom)"
                     ).forEach { label ->
                         Surface(
                             shape = RoundedCornerShape(50),

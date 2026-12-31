@@ -30,37 +30,102 @@ class TaskerPluginProtocolTest {
     }
 
     @Test
-    fun `fromIdOrAlias resolves IDs, enum names, and aliases case-insensitively`() {
+    fun `fromIdOrAlias resolves IDs, enum names, UI titles, and natural phrases case-insensitively`() {
         assertEquals(TaskerControlAction.START_RECORDING, TaskerControlAction.fromIdOrAlias("start_recording"))
         assertEquals(TaskerControlAction.START_RECORDING, TaskerControlAction.fromIdOrAlias("  START  "))
         assertEquals(TaskerControlAction.START_RECORDING, TaskerControlAction.fromIdOrAlias("record"))
+        assertEquals(TaskerControlAction.START_RECORDING, TaskerControlAction.fromIdOrAlias("Start Loop Recording"))
 
         assertEquals(TaskerControlAction.SAVE_LOOP, TaskerControlAction.fromIdOrAlias("save_loop"))
         assertEquals(TaskerControlAction.SAVE_LOOP, TaskerControlAction.fromIdOrAlias("save"))
         assertEquals(TaskerControlAction.SAVE_LOOP, TaskerControlAction.fromIdOrAlias("save_buffered"))
+        assertEquals(TaskerControlAction.SAVE_LOOP, TaskerControlAction.fromIdOrAlias("Save buffered"))
+        assertEquals(TaskerControlAction.SAVE_LOOP, TaskerControlAction.fromIdOrAlias("save_last"))
 
         assertEquals(TaskerControlAction.SAVE_AND_CONTINUE, TaskerControlAction.fromIdOrAlias("save_and_continue"))
         assertEquals(TaskerControlAction.SAVE_AND_CONTINUE, TaskerControlAction.fromIdOrAlias("save_continue"))
         assertEquals(TaskerControlAction.SAVE_AND_CONTINUE, TaskerControlAction.fromIdOrAlias("save_and_keep_recording"))
+        assertEquals(
+            TaskerControlAction.SAVE_AND_CONTINUE,
+            TaskerControlAction.fromIdOrAlias("Save buffered and keep recording")
+        )
+        assertEquals(
+            TaskerControlAction.SAVE_AND_CONTINUE,
+            TaskerControlAction.fromIdOrAlias("Save Buffered & Keep Recording")
+        )
         assertEquals(TaskerControlAction.SAVE_AND_CONTINUE, TaskerControlAction.fromIdOrAlias("extend"))
 
         assertEquals(TaskerControlAction.FINISH_CLIP, TaskerControlAction.fromIdOrAlias("finish_clip"))
         assertEquals(TaskerControlAction.FINISH_CLIP, TaskerControlAction.fromIdOrAlias("finish"))
+        assertEquals(TaskerControlAction.FINISH_CLIP, TaskerControlAction.fromIdOrAlias("Finish & Save Clip"))
 
         assertEquals(TaskerControlAction.DISCARD_CLIP, TaskerControlAction.fromIdOrAlias("discard_clip"))
+        assertEquals(TaskerControlAction.DISCARD_CLIP, TaskerControlAction.fromIdOrAlias("Discard Clip"))
         assertEquals(TaskerControlAction.DISCARD_CLIP, TaskerControlAction.fromIdOrAlias("cancel_clip"))
 
         assertEquals(TaskerControlAction.RESET_LOOP, TaskerControlAction.fromIdOrAlias("reset_loop"))
         assertEquals(TaskerControlAction.RESET_LOOP, TaskerControlAction.fromIdOrAlias("RESET"))
+        assertEquals(TaskerControlAction.RESET_LOOP, TaskerControlAction.fromIdOrAlias("reset loop"))
         assertEquals(TaskerControlAction.RESET_LOOP, TaskerControlAction.fromIdOrAlias("clear_buffer"))
 
         assertEquals(TaskerControlAction.STOP_RECORDING, TaskerControlAction.fromIdOrAlias("stop_recording"))
         assertEquals(TaskerControlAction.STOP_RECORDING, TaskerControlAction.fromIdOrAlias("stop"))
+        assertEquals(TaskerControlAction.STOP_RECORDING, TaskerControlAction.fromIdOrAlias("Stop Recording"))
 
         assertNull(TaskerControlAction.fromIdOrAlias(null))
         assertNull(TaskerControlAction.fromIdOrAlias(""))
         assertNull(TaskerControlAction.fromIdOrAlias("   "))
         assertNull(TaskerControlAction.fromIdOrAlias("nonexistent_command"))
+    }
+
+    @Test
+    fun `direct broadcast and shortcut intent actions map without configuration bundles`() {
+        TaskerControlAction.entries.forEach { action ->
+            val shortcutAction = TaskerProtocol.shortcutIntentAction(action)
+            assertEquals(action.id, TaskerProtocol.actionIdFromIntentAction(shortcutAction))
+            assertTrue(TaskerProtocol.isSupportedReceiverIntentAction(shortcutAction))
+        }
+
+        assertEquals("start_recording", TaskerProtocol.actionIdFromIntentAction("com.basilyok.looprec.action.START"))
+        assertEquals("save_loop", TaskerProtocol.actionIdFromIntentAction("com.basilyok.looprec.action.SAVE_LOOP"))
+        assertEquals(
+            "save_and_continue",
+            TaskerProtocol.actionIdFromIntentAction("com.basilyok.looprec.action.SAVE_AND_CONTINUE")
+        )
+        assertEquals("finish_clip", TaskerProtocol.actionIdFromIntentAction("com.basilyok.looprec.action.FINISH_CLIP"))
+        assertEquals("discard_clip", TaskerProtocol.actionIdFromIntentAction("com.basilyok.looprec.action.DISCARD_CLIP"))
+        assertEquals("reset_loop", TaskerProtocol.actionIdFromIntentAction("com.basilyok.looprec.action.CLEAR_BUFFER"))
+        assertEquals("reset_loop", TaskerProtocol.actionIdFromIntentAction("com.basilyok.looprec.action.RESET_LOOP"))
+        assertEquals("stop_recording", TaskerProtocol.actionIdFromIntentAction("com.basilyok.looprec.action.STOP"))
+
+        assertTrue(TaskerProtocol.isSupportedReceiverIntentAction(TaskerProtocol.ACTION_FIRE_SETTING))
+        assertTrue(TaskerProtocol.isSupportedReceiverIntentAction("com.basilyok.looprec.action.SAVE_LOOP"))
+        assertFalse(TaskerProtocol.isSupportedReceiverIntentAction("android.intent.action.BOOT_COMPLETED"))
+        assertFalse(TaskerProtocol.isSupportedReceiverIntentAction(null))
+
+        // Zero-extra direct broadcast falls back cleanly to intent.action
+        val zeroExtraResolved = TaskerProtocol.resolveActionConfig(
+            bundleAction = null,
+            extraKeyAction = null,
+            extraShortAction = null,
+            intentAction = "com.basilyok.looprec.action.SAVE_AND_CONTINUE",
+            bundleTitle = null,
+            extraKeyTitle = null,
+            extraShortTitle = null
+        )
+        assertEquals("save_and_continue" to null, zeroExtraResolved)
+
+        // Explicit bundle / extra overrides direct intent action when present
+        val overriddenResolved = TaskerProtocol.resolveActionConfig(
+            bundleAction = "save_loop",
+            extraKeyAction = "stop",
+            extraShortAction = null,
+            intentAction = TaskerProtocol.ACTION_FIRE_SETTING,
+            bundleTitle = null,
+            extraKeyTitle = null,
+            extraShortTitle = "Quick Memo"
+        )
+        assertEquals("save_loop" to "Quick Memo", overriddenResolved)
     }
 
     @Test

@@ -26,6 +26,17 @@ object TaskerProtocol {
     const val KEY_ACTION = "com.basilyok.looprec.tasker.ACTION"
     const val KEY_CUSTOM_TITLE = "com.basilyok.looprec.tasker.CUSTOM_TITLE"
 
+    const val SHORTCUT_ACTION_PREFIX = "com.basilyok.looprec.shortcut."
+
+    const val BROADCAST_ACTION_START = "com.basilyok.looprec.action.START"
+    const val BROADCAST_ACTION_SAVE_LOOP = "com.basilyok.looprec.action.SAVE_LOOP"
+    const val BROADCAST_ACTION_SAVE_AND_CONTINUE = "com.basilyok.looprec.action.SAVE_AND_CONTINUE"
+    const val BROADCAST_ACTION_FINISH_CLIP = "com.basilyok.looprec.action.FINISH_CLIP"
+    const val BROADCAST_ACTION_DISCARD_CLIP = "com.basilyok.looprec.action.DISCARD_CLIP"
+    const val BROADCAST_ACTION_CLEAR_BUFFER = "com.basilyok.looprec.action.CLEAR_BUFFER"
+    const val BROADCAST_ACTION_RESET_LOOP = "com.basilyok.looprec.action.RESET_LOOP"
+    const val BROADCAST_ACTION_STOP = "com.basilyok.looprec.action.STOP"
+
     const val EXTRA_VARIABLES_BUNDLE = "net.dinglisch.android.tasker.extras.VARIABLES"
     const val EXTRA_RELEVANT_VARIABLES = "net.dinglisch.android.tasker.RELEVANT_VARIABLES"
     const val EXTRA_VARIABLE_REPLACE_KEYS = "net.dinglisch.android.tasker.extras.VARIABLE_REPLACE_KEYS"
@@ -50,6 +61,31 @@ object TaskerProtocol {
     const val VAR_CLIP_PATH = "%looprec_clip_path"
     const val VAR_CLIP_DURATION_MS = "%looprec_clip_duration_ms"
     const val VAR_ERR_MSG = "%errmsg"
+
+    fun shortcutIntentAction(action: TaskerControlAction): String =
+        "$SHORTCUT_ACTION_PREFIX${action.id}"
+
+    fun actionIdFromIntentAction(intentAction: String?): String? {
+        val raw = intentAction?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (raw.startsWith(SHORTCUT_ACTION_PREFIX)) {
+            val suffix = raw.removePrefix(SHORTCUT_ACTION_PREFIX)
+            return TaskerControlAction.fromIdOrAlias(suffix)?.id
+        }
+        return when (raw) {
+            BROADCAST_ACTION_START -> TaskerControlAction.START_RECORDING.id
+            BROADCAST_ACTION_SAVE_LOOP -> TaskerControlAction.SAVE_LOOP.id
+            BROADCAST_ACTION_SAVE_AND_CONTINUE -> TaskerControlAction.SAVE_AND_CONTINUE.id
+            BROADCAST_ACTION_FINISH_CLIP -> TaskerControlAction.FINISH_CLIP.id
+            BROADCAST_ACTION_DISCARD_CLIP -> TaskerControlAction.DISCARD_CLIP.id
+            BROADCAST_ACTION_CLEAR_BUFFER,
+            BROADCAST_ACTION_RESET_LOOP -> TaskerControlAction.RESET_LOOP.id
+            BROADCAST_ACTION_STOP -> TaskerControlAction.STOP_RECORDING.id
+            else -> null
+        }
+    }
+
+    fun isSupportedReceiverIntentAction(intentAction: String?): Boolean =
+        intentAction == ACTION_FIRE_SETTING || actionIdFromIntentAction(intentAction) != null
 
     fun relevantVariablesFor(action: TaskerControlAction?): Array<String> {
         val vars = mutableListOf(
@@ -101,20 +137,42 @@ object TaskerProtocol {
         }
     }
 
+    internal fun resolveActionConfig(
+        bundleAction: String?,
+        extraKeyAction: String?,
+        extraShortAction: String?,
+        intentAction: String?,
+        bundleTitle: String?,
+        extraKeyTitle: String?,
+        extraShortTitle: String?
+    ): Pair<String?, String?> {
+        val rawAction = bundleAction?.takeIf { it.isNotBlank() }
+            ?: extraKeyAction?.takeIf { it.isNotBlank() }
+            ?: extraShortAction?.takeIf { it.isNotBlank() }
+            ?: actionIdFromIntentAction(intentAction)
+        val customTitle = bundleTitle?.takeIf { it.isNotBlank() }
+            ?: extraKeyTitle?.takeIf { it.isNotBlank() }
+            ?: extraShortTitle?.takeIf { it.isNotBlank() }
+        return rawAction to customTitle
+    }
+
     /**
      * Reads action and optional custom title from Tasker's nested [EXTRA_BUNDLE],
-     * falling back to flat intent extras so direct Send Intent / adb broadcasts also work.
+     * falling back to flat intent extras or direct zero-extra action names
+     * (`com.basilyok.looprec.action.*` / `com.basilyok.looprec.shortcut.*`).
      */
     fun extractActionConfig(intent: Intent?): Pair<String?, String?> {
         if (intent == null) return null to null
         val nested = intent.getBundleExtra(EXTRA_BUNDLE)
-        val rawAction = nested?.getString(KEY_ACTION)?.takeIf { it.isNotBlank() }
-            ?: intent.getStringExtra(KEY_ACTION)?.takeIf { it.isNotBlank() }
-            ?: intent.getStringExtra("action")?.takeIf { it.isNotBlank() }
-        val customTitle = nested?.getString(KEY_CUSTOM_TITLE)?.takeIf { it.isNotBlank() }
-            ?: intent.getStringExtra(KEY_CUSTOM_TITLE)?.takeIf { it.isNotBlank() }
-            ?: intent.getStringExtra("title")?.takeIf { it.isNotBlank() }
-        return rawAction to customTitle
+        return resolveActionConfig(
+            bundleAction = nested?.getString(KEY_ACTION),
+            extraKeyAction = intent.getStringExtra(KEY_ACTION),
+            extraShortAction = intent.getStringExtra("action"),
+            intentAction = intent.action,
+            bundleTitle = nested?.getString(KEY_CUSTOM_TITLE),
+            extraKeyTitle = intent.getStringExtra(KEY_CUSTOM_TITLE),
+            extraShortTitle = intent.getStringExtra("title")
+        )
     }
 
     fun buildResultMap(result: TaskerCommandResult): Map<String, String> {

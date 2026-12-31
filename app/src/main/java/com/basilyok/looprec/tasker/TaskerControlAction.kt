@@ -10,43 +10,50 @@ enum class TaskerControlAction(
 ) {
     START_RECORDING(
         id = "start_recording",
-        title = "Start Recording",
-        blurb = "Start loop recording",
-        description = "Starts the rolling audio loop recording service.",
+        title = "Start Loop Recording",
+        blurb = "Start loop recording (uses current app settings)",
+        description = "Starts rolling loop recording using your current loop length and quality settings.",
         supportsCustomTitle = false,
-        aliases = listOf("start", "record")
+        aliases = listOf("start", "record", "start_loop", "start_loop_recording")
     ),
     SAVE_LOOP(
         id = "save_loop",
-        title = "Save Loop",
-        blurb = "Save buffered loop",
-        description = "Saves the current rolling buffer as a clip while recording continues.",
+        title = "Save Buffered",
+        blurb = "Save buffered loop (uses current app settings)",
+        description = "Saves the current rolling buffer (last X) as a clip while recording continues.",
         supportsCustomTitle = true,
-        aliases = listOf("save", "save_buffered")
+        aliases = listOf("save", "save_buffered", "save_buffered_loop", "save_last")
     ),
     SAVE_AND_CONTINUE(
         id = "save_and_continue",
-        title = "Save Loop & Continue",
-        blurb = "Save loop and continue recording",
+        title = "Save Buffered & Keep Recording",
+        blurb = "Save buffered & keep recording (uses current app settings)",
         description = "Pins the buffered pre-roll and continues recording an extended clip.",
         supportsCustomTitle = false,
-        aliases = listOf("save_continue", "save_and_keep_recording", "extend", "start_extended")
+        aliases = listOf(
+            "save_continue",
+            "save_and_keep_recording",
+            "save_buffered_and_keep_recording",
+            "save_loop_and_continue",
+            "extend",
+            "start_extended"
+        )
     ),
     FINISH_CLIP(
         id = "finish_clip",
-        title = "Finish Extended Clip",
-        blurb = "Finish and save extended clip",
-        description = "Finishes and saves an active Save & Continue clip while loop recording continues.",
+        title = "Finish & Save Clip",
+        blurb = "Finish & save extended clip",
+        description = "Finishes and saves an active Save & Keep Recording clip while loop recording continues.",
         supportsCustomTitle = true,
-        aliases = listOf("finish", "finish_extended")
+        aliases = listOf("finish", "finish_extended", "finish_and_save_clip", "finish_extended_clip", "save_clip")
     ),
     DISCARD_CLIP(
         id = "discard_clip",
-        title = "Discard Extended Clip",
+        title = "Discard Clip",
         blurb = "Discard extended clip",
-        description = "Cancels an active Save & Continue clip without saving while loop recording continues.",
+        description = "Cancels an active Save & Keep Recording clip without saving while loop recording continues.",
         supportsCustomTitle = false,
-        aliases = listOf("discard", "cancel_clip")
+        aliases = listOf("discard", "cancel_clip", "discard_extended_clip")
     ),
     RESET_LOOP(
         id = "reset_loop",
@@ -62,16 +69,23 @@ enum class TaskerControlAction(
         blurb = "Stop loop recording",
         description = "Stops loop recording (automatically saves any active extended clip first).",
         supportsCustomTitle = false,
-        aliases = listOf("stop")
+        aliases = listOf("stop", "stop_loop")
     );
 
     companion object {
         fun fromIdOrAlias(raw: String?): TaskerControlAction? {
-            val normalized = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            val trimmed = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            val slug = trimmed
+                .replace("&", " and ")
+                .replace(Regex("[\\s\\-]+"), "_")
+                .trim('_')
             return entries.firstOrNull { action ->
-                action.id == normalized ||
-                    action.name.lowercase() == normalized ||
-                    action.aliases.any { it == normalized }
+                action.id == trimmed ||
+                    action.id == slug ||
+                    action.name.lowercase() == trimmed ||
+                    action.name.lowercase() == slug ||
+                    action.title.lowercase() == trimmed ||
+                    action.aliases.any { it == trimmed || it == slug }
             }
         }
     }
