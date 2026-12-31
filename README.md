@@ -42,24 +42,12 @@ Transcription and **Local/SAF Folder** sync work immediately with zero Google Cl
 1. Complete steps 1–2 above, then create an **Android** OAuth 2.0 Client ID using package name `com.basilyok.looprec` and the release signing **SHA-1** fingerprint `45:32:BE:8B:F7:39:E2:00:4E:03:0B:A4:32:9B:EB:CF:D4:09:28:79` (also copyable inside **LoopRec → Settings → Cloud Backup & Sync → Setup Guide**).
 2. Changes can take a few minutes to propagate; if Google Play Services still reports `UNREGISTERED_ON_API_CONSOLE`, use Option 1 above.
 
-## Tasker & Automation (Simple Mode + Plugin Mode)
+## Tasker & Automation (Plugin Mode + 1-Tap Shortcut Mode)
 
 All automation actions automatically use LoopRec's **current loop length and quality settings**.
 
-### Simple Mode (Zero Plugin Configuration Required)
-1. **Tasker `App → Shortcut → LoopRec`** (MacroDroid: **Launch Shortcut**, Automate: **App shortcut**): pick **Start Loop Recording**, **Save Buffered**, **Save Buffered & Keep Recording**, **Finish & Save Clip**, **Discard Clip**, **Reset Loop**, or **Stop Recording** in **one tap** with no `Configuration ✏️` step.
-2. **Tasker `App → Launch App` (long-press `LoopRec`)** or **home-screen icon long-press shortcuts**: directly invoke any of the quick actions.
-3. **Zero-extra `System → Send Intent`** (Package: `com.basilyok.looprec`, no extras needed):
-   - `com.basilyok.looprec.action.START`
-   - `com.basilyok.looprec.action.SAVE_LOOP`
-   - `com.basilyok.looprec.action.SAVE_AND_CONTINUE`
-   - `com.basilyok.looprec.action.FINISH_CLIP`
-   - `com.basilyok.looprec.action.DISCARD_CLIP`
-   - `com.basilyok.looprec.action.RESET_LOOP` (or `CLEAR_BUFFER`)
-   - `com.basilyok.looprec.action.STOP`
-
-### Plugin Mode (`Action → Plugin → LoopRec`)
-Note: Tasker's `Plugin` UI always requires tapping the **`Configuration ✏️`** pencil icon once before pressing Back (otherwise Tasker displays `Error: no plugin configuration data`). Tapping `✏️` on any of LoopRec's 7 individual actions auto-completes immediately with **zero form to fill out** and uses your current app settings, while also returning `%looprec_*` output variables to your Tasker task:
+### 1. Plugin Mode (`Action → Plugin → LoopRec`)
+Select an action under **Plugin → LoopRec**, then tap the **`Configuration ✏️`** pencil icon once on Tasker's `Action Edit` screen before pressing `←` Back (Tasker requires tapping `✏️` once on all plugins; LoopRec's 7 individual actions auto-complete immediately with **zero form to fill out** and return `%looprec_*` output variables):
 
 - **Start Loop Recording** (`start_recording`, aliases: `start`, `record`, `start_loop_recording`)
 - **Save Buffered** (`save_loop`, aliases: `save`, `save_buffered`, `save_last`)
@@ -69,6 +57,21 @@ Note: Tasker's `Plugin` UI always requires tapping the **`Configuration ✏️`*
 - **Reset Loop** (`reset_loop`, aliases: `reset`, `clear`, `clear_buffer`)
 - **Stop Recording** (`stop_recording`, aliases: `stop`)
 - **LoopRec Control (Custom)** — optional configuration UI when you want a custom clip title or dynamic Tasker `%variables` (custom titles are marked manually edited so AI summaries never overwrite them)
+
+### 2. Simple 1-Tap Shortcut Mode (`Action → App → Shortcut`)
+1. In Tasker, choose **App → Shortcut**.
+2. On the `Shortcut` row, tap the **magnifying glass icon (`🔍`)** on the far right *(note: the left tag icon `🏷️` opens Tasker's `Variable Select` list, whereas `🔍` opens installed app shortcuts)*.
+3. Tap **`LoopRec: Start Loop Recording`**, **`LoopRec: Save Buffered`**, **`LoopRec: Save Buffered & Keep Recording`**, **`LoopRec: Finish & Save Clip`**, **`LoopRec: Discard Clip`**, **`LoopRec: Reset Loop`**, or **`LoopRec: Stop Recording`** — the `Shortcut` field populates immediately in one tap (also works with MacroDroid **Launch Shortcut**, Automate **App shortcut**, and home-screen pinned shortcuts).
+
+### 3. Zero-Extra `System → Send Intent`
+Set **Package** to `com.basilyok.looprec` (no extras needed) and **Action** to:
+- `com.basilyok.looprec.action.START`
+- `com.basilyok.looprec.action.SAVE_LOOP`
+- `com.basilyok.looprec.action.SAVE_AND_CONTINUE`
+- `com.basilyok.looprec.action.FINISH_CLIP`
+- `com.basilyok.looprec.action.DISCARD_CLIP`
+- `com.basilyok.looprec.action.RESET_LOOP` (or `CLEAR_BUFFER`)
+- `com.basilyok.looprec.action.STOP`
 
 ### Returned Tasker Variables (Plugin Mode)
 - `%looprec_status` (e.g. `recording_started`, `loop_saved`, `extended_capture_started`, `extended_clip_saved`, `extended_clip_discarded`, `buffer_reset`, `stopped`, `not_recording`, `background_start_blocked`)

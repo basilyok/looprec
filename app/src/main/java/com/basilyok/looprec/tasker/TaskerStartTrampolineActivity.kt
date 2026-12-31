@@ -20,8 +20,8 @@ class TaskerStartTrampolineActivity : ComponentActivity() {
     private var launched = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        disableTransitions()
         super.onCreate(savedInstanceState)
+        disableTransitions()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
         }

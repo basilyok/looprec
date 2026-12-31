@@ -20,6 +20,7 @@ object TaskerProtocol {
     const val ACTION_FIRE_SETTING = "com.twofortyfouram.locale.intent.action.FIRE_SETTING"
     const val EXTRA_BUNDLE = "com.twofortyfouram.locale.intent.extra.BUNDLE"
     const val EXTRA_STRING_BLURB = "com.twofortyfouram.locale.intent.extra.BLURB"
+    const val EXTRA_ACTIVITY = "com.twofortyfouram.locale.intent.extra.ACTIVITY"
 
     const val KEY_PROTOCOL_VERSION = "com.basilyok.looprec.tasker.PROTOCOL_VERSION"
     const val PROTOCOL_VERSION = 1
@@ -84,6 +85,21 @@ object TaskerProtocol {
         }
     }
 
+    fun actionIdFromEditActivityClassName(activityClassName: String?): String? {
+        val simpleName = activityClassName?.trim()?.substringAfterLast('.')?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return when (simpleName) {
+            "StartRecordingTaskerActivity" -> TaskerControlAction.START_RECORDING.id
+            "SaveLoopTaskerActivity" -> TaskerControlAction.SAVE_LOOP.id
+            "SaveAndContinueTaskerActivity" -> TaskerControlAction.SAVE_AND_CONTINUE.id
+            "FinishClipTaskerActivity" -> TaskerControlAction.FINISH_CLIP.id
+            "DiscardClipTaskerActivity" -> TaskerControlAction.DISCARD_CLIP.id
+            "ResetLoopTaskerActivity" -> TaskerControlAction.RESET_LOOP.id
+            "StopRecordingTaskerActivity" -> TaskerControlAction.STOP_RECORDING.id
+            else -> null
+        }
+    }
+
     fun isSupportedReceiverIntentAction(intentAction: String?): Boolean =
         intentAction == ACTION_FIRE_SETTING || actionIdFromIntentAction(intentAction) != null
 
@@ -142,14 +158,16 @@ object TaskerProtocol {
         extraKeyAction: String?,
         extraShortAction: String?,
         intentAction: String?,
-        bundleTitle: String?,
-        extraKeyTitle: String?,
-        extraShortTitle: String?
+        editActivityClassName: String? = null,
+        bundleTitle: String? = null,
+        extraKeyTitle: String? = null,
+        extraShortTitle: String? = null
     ): Pair<String?, String?> {
         val rawAction = bundleAction?.takeIf { it.isNotBlank() }
             ?: extraKeyAction?.takeIf { it.isNotBlank() }
             ?: extraShortAction?.takeIf { it.isNotBlank() }
             ?: actionIdFromIntentAction(intentAction)
+            ?: actionIdFromEditActivityClassName(editActivityClassName)
         val customTitle = bundleTitle?.takeIf { it.isNotBlank() }
             ?: extraKeyTitle?.takeIf { it.isNotBlank() }
             ?: extraShortTitle?.takeIf { it.isNotBlank() }
@@ -158,8 +176,8 @@ object TaskerProtocol {
 
     /**
      * Reads action and optional custom title from Tasker's nested [EXTRA_BUNDLE],
-     * falling back to flat intent extras or direct zero-extra action names
-     * (`com.basilyok.looprec.action.*` / `com.basilyok.looprec.shortcut.*`).
+     * falling back to flat intent extras, direct zero-extra action names
+     * (`com.basilyok.looprec.action.*` / `com.basilyok.looprec.shortcut.*`), or [EXTRA_ACTIVITY].
      */
     fun extractActionConfig(intent: Intent?): Pair<String?, String?> {
         if (intent == null) return null to null
@@ -169,6 +187,7 @@ object TaskerProtocol {
             extraKeyAction = intent.getStringExtra(KEY_ACTION),
             extraShortAction = intent.getStringExtra("action"),
             intentAction = intent.action,
+            editActivityClassName = intent.getStringExtra(EXTRA_ACTIVITY),
             bundleTitle = nested?.getString(KEY_CUSTOM_TITLE),
             extraKeyTitle = intent.getStringExtra(KEY_CUSTOM_TITLE),
             extraShortTitle = intent.getStringExtra("title")

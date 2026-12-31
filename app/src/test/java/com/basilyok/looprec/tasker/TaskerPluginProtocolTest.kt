@@ -115,6 +115,48 @@ class TaskerPluginProtocolTest {
         )
         assertEquals("save_and_continue" to null, zeroExtraResolved)
 
+        // Locale/Tasker EXTRA_ACTIVITY class name fallback
+        assertEquals(
+            "start_recording",
+            TaskerProtocol.actionIdFromEditActivityClassName("com.basilyok.looprec.tasker.StartRecordingTaskerActivity")
+        )
+        assertEquals(
+            "save_loop",
+            TaskerProtocol.actionIdFromEditActivityClassName(".tasker.SaveLoopTaskerActivity")
+        )
+        assertEquals(
+            "save_and_continue",
+            TaskerProtocol.actionIdFromEditActivityClassName("com.basilyok.looprec.tasker.SaveAndContinueTaskerActivity")
+        )
+        assertEquals(
+            "finish_clip",
+            TaskerProtocol.actionIdFromEditActivityClassName("com.basilyok.looprec.tasker.FinishClipTaskerActivity")
+        )
+        assertEquals(
+            "discard_clip",
+            TaskerProtocol.actionIdFromEditActivityClassName("com.basilyok.looprec.tasker.DiscardClipTaskerActivity")
+        )
+        assertEquals(
+            "reset_loop",
+            TaskerProtocol.actionIdFromEditActivityClassName("com.basilyok.looprec.tasker.ResetLoopTaskerActivity")
+        )
+        assertEquals(
+            "stop_recording",
+            TaskerProtocol.actionIdFromEditActivityClassName("com.basilyok.looprec.tasker.StopRecordingTaskerActivity")
+        )
+        assertNull(
+            TaskerProtocol.actionIdFromEditActivityClassName("com.basilyok.looprec.tasker.TaskerControlConfigActivity")
+        )
+
+        val extraActivityFallback = TaskerProtocol.resolveActionConfig(
+            bundleAction = null,
+            extraKeyAction = null,
+            extraShortAction = null,
+            intentAction = TaskerProtocol.ACTION_FIRE_SETTING,
+            editActivityClassName = "com.basilyok.looprec.tasker.ResetLoopTaskerActivity"
+        )
+        assertEquals("reset_loop" to null, extraActivityFallback)
+
         // Explicit bundle / extra overrides direct intent action when present
         val overriddenResolved = TaskerProtocol.resolveActionConfig(
             bundleAction = "save_loop",
@@ -126,6 +168,71 @@ class TaskerPluginProtocolTest {
             extraShortTitle = "Quick Memo"
         )
         assertEquals("save_loop" to "Quick Memo", overriddenResolved)
+    }
+
+    @Test
+    fun `AndroidManifest EDIT_SETTING and CREATE_SHORTCUT activities preserve startActivityForResult stack`() {
+        val manifestFile = listOf(
+            File("src/main/AndroidManifest.xml"),
+            File("app/src/main/AndroidManifest.xml")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Expected AndroidManifest.xml to exist", manifestFile)
+
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }.newDocumentBuilder().parse(manifestFile!!)
+
+        val activities = doc.getElementsByTagName("activity")
+        var editSettingCount = 0
+        var createShortcutCount = 0
+
+        for (i in 0 until activities.length) {
+            val activityEl = activities.item(i) as org.w3c.dom.Element
+            val name = activityEl.getAttributeNS(androidNs, "name")
+            val actions = mutableSetOf<String>()
+            val categories = mutableSetOf<String>()
+
+            val actionNodes = activityEl.getElementsByTagName("action")
+            for (j in 0 until actionNodes.length) {
+                val actEl = actionNodes.item(j) as org.w3c.dom.Element
+                actions += actEl.getAttributeNS(androidNs, "name")
+            }
+            val categoryNodes = activityEl.getElementsByTagName("category")
+            for (j in 0 until categoryNodes.length) {
+                val catEl = categoryNodes.item(j) as org.w3c.dom.Element
+                categories += catEl.getAttributeNS(androidNs, "name")
+            }
+
+            val isEditSetting = TaskerProtocol.ACTION_EDIT_SETTING in actions
+            val isCreateShortcut = "android.intent.action.CREATE_SHORTCUT" in actions
+            if (isEditSetting) editSettingCount++
+            if (isCreateShortcut) createShortcutCount++
+
+            if (isEditSetting || isCreateShortcut) {
+                assertEquals("$name must be exported", "true", activityEl.getAttributeNS(androidNs, "exported"))
+                assertTrue(
+                    "$name must include CATEGORY_DEFAULT for startActivityForResult resolution",
+                    "android.intent.category.DEFAULT" in categories
+                )
+                assertFalse(
+                    "$name must NOT declare android:noHistory=\"true\" (cancels startActivityForResult)",
+                    activityEl.getAttributeNS(androidNs, "noHistory") == "true"
+                )
+                assertFalse(
+                    "$name must NOT override android:taskAffinity (cancels startActivityForResult)",
+                    activityEl.hasAttributeNS(androidNs, "taskAffinity")
+                )
+                val launchMode = activityEl.getAttributeNS(androidNs, "launchMode")
+                assertFalse(
+                    "$name must NOT use singleInstance/singleTask launchMode ($launchMode)",
+                    launchMode == "singleInstance" || launchMode == "singleTask"
+                )
+            }
+        }
+
+        assertEquals("Expected 8 EDIT_SETTING plugin activities", 8, editSettingCount)
+        assertEquals("Expected 8 CREATE_SHORTCUT activities (7 1-tap + 1 menu)", 8, createShortcutCount)
     }
 
     @Test

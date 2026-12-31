@@ -24,4 +24,5 @@
     <string name="shortcut_short_save_keep">Save &amp; Keep</string>
     <string name="shortcut_long_save_keep">Save Buffered &amp; Keep</string>
     <string name="shortcut_short_stop">Stop</string>
+    <string name="shortcut_picker_all_label">Choose Action…</string>
 </resources>

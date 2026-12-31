@@ -894,8 +894,8 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Simple Mode (1 tap, zero config — uses current app settings): in Tasker choose App → Shortcut → LoopRec (or App → Launch App → long-press LoopRec).\n\n" +
-                        "Plugin Mode (returns %looprec_* variables): choose Plugin → LoopRec, then tap Configuration ✏️ once (auto-fills instantly; use LoopRec Control for custom titles/%variables).",
+                    text = "• Plugin Mode (Plugin → LoopRec): pick an action, then tap the Configuration ✏️ pencil icon once — it auto-fills immediately using current app settings (no form to fill out; use LoopRec Control for custom titles/%variables).\n\n" +
+                        "• Shortcut Mode (App → Shortcut): tap the magnifying glass 🔍 on the right of the Shortcut field (next to the 🏷️ variable tag icon) and pick any LoopRec action in 1 tap.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

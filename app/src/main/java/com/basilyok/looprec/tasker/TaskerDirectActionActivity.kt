@@ -69,8 +69,8 @@ class TaskerDirectActionActivity : ComponentActivity() {
     private var dispatched = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        disableActivityTransitions(this)
         super.onCreate(savedInstanceState)
+        disableActivityTransitions(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
         }
@@ -224,8 +224,33 @@ class TaskerDirectActionActivity : ComponentActivity() {
 }
 
 /**
- * 1-tap `CREATE_SHORTCUT` picker for Tasker (`App -> Shortcut -> LoopRec`), MacroDroid
- * (`Launch Shortcut`), Automate, and home-screen shortcut widgets.
+ * Zero-UI 1-tap `CREATE_SHORTCUT` activities so tapping the magnifying glass (`🔍`) in Tasker's
+ * `App -> Shortcut` lists each LoopRec action directly (`LoopRec: Start Loop Recording`, etc.)
+ * and populates the Shortcut field immediately in a single tap.
+ * Must remain a plain `Activity` without `noHistory` or `taskAffinity` in the manifest so
+ * `startActivityForResult` delivers `RESULT_OK`.
+ */
+abstract class QuickLoopRecShortcutActivity(
+    private val action: TaskerControlAction
+) : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setResult(RESULT_OK, TaskerDirectActionActivity.buildShortcutResultIntent(this, action))
+        finish()
+    }
+}
+
+class StartRecordingShortcutActivity : QuickLoopRecShortcutActivity(TaskerControlAction.START_RECORDING)
+class SaveLoopShortcutActivity : QuickLoopRecShortcutActivity(TaskerControlAction.SAVE_LOOP)
+class SaveAndContinueShortcutActivity : QuickLoopRecShortcutActivity(TaskerControlAction.SAVE_AND_CONTINUE)
+class FinishClipShortcutActivity : QuickLoopRecShortcutActivity(TaskerControlAction.FINISH_CLIP)
+class DiscardClipShortcutActivity : QuickLoopRecShortcutActivity(TaskerControlAction.DISCARD_CLIP)
+class ResetLoopShortcutActivity : QuickLoopRecShortcutActivity(TaskerControlAction.RESET_LOOP)
+class StopRecordingShortcutActivity : QuickLoopRecShortcutActivity(TaskerControlAction.STOP_RECORDING)
+
+/**
+ * Interactive `CREATE_SHORTCUT` action menu (`LoopRec: Choose Action…`) for home-screen widget
+ * pickers, MacroDroid (`Launch Shortcut`), Automate, and Tasker (`App -> Shortcut -> 🔍`).
  * Requires zero plugin configuration data and always uses current app settings.
  */
 class CreateLoopRecShortcutActivity : ComponentActivity() {
