@@ -186,6 +186,7 @@ class TaskerPluginProtocolTest {
         val activities = doc.getElementsByTagName("activity")
         var editSettingCount = 0
         var createShortcutCount = 0
+        var editConditionCount = 0
 
         for (i in 0 until activities.length) {
             val activityEl = activities.item(i) as org.w3c.dom.Element
@@ -208,8 +209,10 @@ class TaskerPluginProtocolTest {
             val isCreateShortcut = "android.intent.action.CREATE_SHORTCUT" in actions
             if (isEditSetting) editSettingCount++
             if (isCreateShortcut) createShortcutCount++
+            val isEditCondition = TaskerProtocol.ACTION_EDIT_CONDITION in actions
+            if (isEditCondition) editConditionCount++
 
-            if (isEditSetting || isCreateShortcut) {
+            if (isEditSetting || isCreateShortcut || isEditCondition) {
                 assertEquals("$name must be exported", "true", activityEl.getAttributeNS(androidNs, "exported"))
                 assertTrue(
                     "$name must include CATEGORY_DEFAULT for startActivityForResult resolution",
@@ -231,7 +234,8 @@ class TaskerPluginProtocolTest {
             }
         }
 
-        assertEquals("Expected 8 EDIT_SETTING plugin activities", 8, editSettingCount)
+        assertEquals("Expected 9 EDIT_SETTING plugin activities", 9, editSettingCount)
+        assertEquals("Expected 1 EDIT_CONDITION plugin activity", 1, editConditionCount)
         assertEquals("Expected 8 CREATE_SHORTCUT activities (7 1-tap + 1 menu)", 8, createShortcutCount)
     }
 
@@ -257,7 +261,41 @@ class TaskerPluginProtocolTest {
 
         val dynamicVars = TaskerProtocol.relevantVariablesFor(null)
         assertTrue(dynamicVars.all { varRegex.matches(it) })
-        assertEquals(7, dynamicVars.size)
+        assertEquals(8, dynamicVars.size)
+
+        val statusVars = TaskerProtocol.relevantVariablesFor(TaskerControlAction.GET_STATUS)
+        assertTrue(statusVars.all { varRegex.matches(it) })
+        assertTrue(statusVars.any { it.startsWith("${TaskerProtocol.VAR_IS_RECORDING}\n") })
+        assertTrue(statusVars.any { it.startsWith("${TaskerProtocol.VAR_BUFFERED_MS}\n") })
+        assertFalse(statusVars.any { it.startsWith("${TaskerProtocol.VAR_CLIP_ID}\n") })
+    }
+
+    @Test
+    fun `Get Status action resolves aliases, is query-only, and is excluded from shortcuts`() {
+        listOf("get_status", "status", "Get Status", "is_recording", "query").forEach {
+            assertEquals(it, TaskerControlAction.GET_STATUS, TaskerControlAction.fromIdOrAlias(it))
+        }
+        assertTrue(TaskerControlAction.GET_STATUS.isQueryOnly)
+        assertFalse(TaskerControlAction.GET_STATUS in TaskerControlAction.controlActions)
+        assertEquals(7, TaskerControlAction.controlActions.size)
+        assertEquals(
+            "get_status",
+            TaskerProtocol.actionIdFromEditActivityClassName("com.basilyok.looprec.tasker.GetStatusTaskerActivity")
+        )
+
+        val idle = TaskerActionDispatcher.currentStatus()
+        assertTrue(idle.success)
+        assertEquals("idle", idle.status)
+        assertFalse(idle.isRecording)
+        val map = TaskerProtocol.buildResultMap(idle)
+        assertEquals("false", map[TaskerProtocol.VAR_IS_RECORDING])
+        assertEquals("0", map[TaskerProtocol.VAR_BUFFERED_MS])
+    }
+
+    @Test
+    fun `state condition maps recording state to Locale satisfied and unsatisfied codes`() {
+        assertEquals(16, TaskerConditionProtocol.resultCodeFor(true))
+        assertEquals(17, TaskerConditionProtocol.resultCodeFor(false))
     }
 
     @Test

@@ -22,6 +22,16 @@ object TaskerProtocol {
     const val EXTRA_STRING_BLURB = "com.twofortyfouram.locale.intent.extra.BLURB"
     const val EXTRA_ACTIVITY = "com.twofortyfouram.locale.intent.extra.ACTIVITY"
 
+    // Locale/Tasker State (condition) plugin protocol.
+    const val ACTION_EDIT_CONDITION = "com.twofortyfouram.locale.intent.action.EDIT_CONDITION"
+    const val ACTION_QUERY_CONDITION = "com.twofortyfouram.locale.intent.action.QUERY_CONDITION"
+    const val ACTION_REQUEST_QUERY = "com.twofortyfouram.locale.intent.action.REQUEST_QUERY"
+    const val RESULT_CONDITION_SATISFIED = 16
+    const val RESULT_CONDITION_UNSATISFIED = 17
+    const val RESULT_CONDITION_UNKNOWN = 18
+    const val KEY_CONDITION = "com.basilyok.looprec.tasker.CONDITION"
+    val TASKER_PACKAGES = listOf("net.dinglisch.android.taskerm", "net.dinglisch.android.tasker")
+
     const val KEY_PROTOCOL_VERSION = "com.basilyok.looprec.tasker.PROTOCOL_VERSION"
     const val PROTOCOL_VERSION = 1
     const val KEY_ACTION = "com.basilyok.looprec.tasker.ACTION"
@@ -57,6 +67,7 @@ object TaskerProtocol {
     const val VAR_STATUS = "%looprec_status"
     const val VAR_IS_RECORDING = "%looprec_is_recording"
     const val VAR_IS_EXTENDED = "%looprec_is_extended"
+    const val VAR_BUFFERED_MS = "%looprec_buffered_ms"
     const val VAR_CLIP_ID = "%looprec_clip_id"
     const val VAR_CLIP_NAME = "%looprec_clip_name"
     const val VAR_CLIP_PATH = "%looprec_clip_path"
@@ -96,6 +107,7 @@ object TaskerProtocol {
             "DiscardClipTaskerActivity" -> TaskerControlAction.DISCARD_CLIP.id
             "ResetLoopTaskerActivity" -> TaskerControlAction.RESET_LOOP.id
             "StopRecordingTaskerActivity" -> TaskerControlAction.STOP_RECORDING.id
+            "GetStatusTaskerActivity" -> TaskerControlAction.GET_STATUS.id
             else -> null
         }
     }
@@ -109,6 +121,12 @@ object TaskerProtocol {
             "$VAR_IS_RECORDING\nIs Recording\ntrue if LoopRec is actively recording after this action, false otherwise.",
             "$VAR_IS_EXTENDED\nIs Extended Capture\ntrue if a Save & Continue extended clip is active."
         )
+        if (action == null || action == TaskerControlAction.GET_STATUS) {
+            vars += "$VAR_BUFFERED_MS\nBuffered (ms)\nMilliseconds of audio currently in the loop buffer (0 when idle)."
+        }
+        if (action == TaskerControlAction.GET_STATUS) {
+            return vars.toTypedArray()
+        }
         val includeClipVars = action == null ||
             action == TaskerControlAction.SAVE_LOOP ||
             action == TaskerControlAction.FINISH_CLIP ||
@@ -200,6 +218,7 @@ object TaskerProtocol {
             VAR_IS_RECORDING to result.isRecording.toString(),
             VAR_IS_EXTENDED to result.isExtendedCapture.toString()
         )
+        result.bufferedDurationMs?.let { map[VAR_BUFFERED_MS] = it.toString() }
         result.clip?.let { clip ->
             map[VAR_CLIP_ID] = clip.id
             map[VAR_CLIP_NAME] = clip.displayName

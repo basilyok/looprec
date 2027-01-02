@@ -18,7 +18,8 @@ data class TaskerCommandResult(
     val isExtendedCapture: Boolean = false,
     val clip: TaskerClipInfo? = null,
     val errorMessage: String? = null,
-    val backgroundStartBlocked: Boolean = false
+    val backgroundStartBlocked: Boolean = false,
+    val bufferedDurationMs: Long? = null
 )
 
 /**

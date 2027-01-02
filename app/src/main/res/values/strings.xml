@@ -18,6 +18,8 @@
     <string name="tasker_action_discard_clip">Discard Clip</string>
     <string name="tasker_action_reset_loop">Reset Loop</string>
     <string name="tasker_action_stop">Stop Recording</string>
+    <string name="tasker_action_get_status">Get Status</string>
+    <string name="tasker_condition_is_recording">LoopRec Is Recording</string>
 
     <string name="shortcut_short_start">Start Loop</string>
     <string name="shortcut_short_save">Save Loop</string>

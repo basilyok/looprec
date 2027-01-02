@@ -40,6 +40,7 @@ object TaskerActionDispatcher {
             )
 
         return when (action) {
+            TaskerControlAction.GET_STATUS -> currentStatus()
             TaskerControlAction.START_RECORDING -> executeStart(context)
             TaskerControlAction.STOP_RECORDING -> {
                 if (!LoopRecordingService.isRunningNow()) {
@@ -270,6 +271,24 @@ object TaskerActionDispatcher {
         } finally {
             TaskerCommandBus.remove(requestId)
         }
+    }
+
+    /** Read-only snapshot of recorder state; never starts or touches the recording service. */
+    fun currentStatus(): TaskerCommandResult {
+        val recording = LoopRecordingService.isRunningNow()
+        val snapshot = RecorderRuntimeState.snapshot.value
+        val extended = recording && snapshot.isExtendedCapture
+        return TaskerCommandResult(
+            success = true,
+            status = when {
+                extended -> "extended_capture"
+                recording -> "recording"
+                else -> "idle"
+            },
+            isRecording = recording,
+            isExtendedCapture = extended,
+            bufferedDurationMs = if (recording) snapshot.bufferedDurationMs else 0L
+        )
     }
 
     private fun notRecordingError(): TaskerCommandResult = TaskerCommandResult(

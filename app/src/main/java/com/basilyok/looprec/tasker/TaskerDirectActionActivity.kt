@@ -347,7 +347,7 @@ private fun CreateLoopRecShortcutScreen(
                 }
             }
 
-            TaskerControlAction.entries.forEach { action ->
+            TaskerControlAction.controlActions.forEach { action ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

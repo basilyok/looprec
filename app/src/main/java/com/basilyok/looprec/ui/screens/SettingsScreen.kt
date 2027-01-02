@@ -1045,8 +1045,22 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "%looprec_status · %looprec_is_recording · %looprec_is_extended · %looprec_clip_id · %looprec_clip_name · %looprec_clip_path · %looprec_clip_duration_ms",
+                    text = "%looprec_status · %looprec_is_recording · %looprec_is_extended · %looprec_buffered_ms · %looprec_clip_id · %looprec_clip_name · %looprec_clip_path · %looprec_clip_duration_ms",
                     style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Checking if LoopRec is recording",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "%looprec_* variables are local: they only exist in the same task, right after a LoopRec Plugin action (Shortcuts return none).\n" +
+                        "• In a task: run Plugin → LoopRec → Get Status, then If %looprec_is_recording ~ true.\n" +
+                        "• Anywhere: make a profile State → Plugin → LoopRec Is Recording (Invert = not recording) with Enter task Variable Set %LoopRecRecording To 1 and Exit task Variable Clear %LoopRecRecording.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

@@ -11,6 +11,7 @@ import com.basilyok.looprec.sync.GoogleDriveApiClient
 import com.basilyok.looprec.sync.GoogleDriveAuthManager
 import com.basilyok.looprec.sync.SafFolderSyncClient
 import com.basilyok.looprec.sync.SyncEngine
+import com.basilyok.looprec.tasker.TaskerConditionProtocol
 import com.basilyok.looprec.update.AppUpdateManager
 import com.basilyok.looprec.voiceprint.SpeakerVoiceprintEngine
 import com.basilyok.looprec.voiceprint.VoiceprintModelManager
@@ -75,6 +76,7 @@ class LoopRecApplication : Application() {
         )
         appUpdateManager = AppUpdateManager(this)
         createNotificationChannels()
+        TaskerConditionProtocol.startStateWatcher(this)
     }
 
     private fun createNotificationChannels() {

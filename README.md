@@ -57,6 +57,7 @@ Select an action under **Plugin → LoopRec**, then tap the **`Configuration ✏
 - **Discard Clip** (`discard_clip`, aliases: `discard`, `cancel_clip`)
 - **Reset Loop** (`reset_loop`, aliases: `reset`, `clear`, `clear_buffer`)
 - **Stop Recording** (`stop_recording`, aliases: `stop`)
+- **Get Status** (`get_status`, aliases: `status`, `is_recording`) — changes nothing; just returns `%looprec_is_recording`, `%looprec_is_extended`, `%looprec_buffered_ms`
 - **LoopRec Control (Custom)** — optional configuration UI when you want a custom clip title or dynamic Tasker `%variables` (custom titles are marked manually edited so AI summaries never overwrite them)
 
 ### 2. Simple 1-Tap Shortcut Mode (`Action → App → Shortcut`)
@@ -80,6 +81,20 @@ Set **Package** to `com.basilyok.looprec` (no extras needed) and **Action** to:
 - `%looprec_is_extended` (`true` / `false`)
 - `%looprec_clip_id`, `%looprec_clip_name`, `%looprec_clip_path`, `%looprec_clip_duration_ms` (populated when saving a clip)
 - `%errmsg` (populated on failure)
+
+### Checking Whether LoopRec Is Recording
+Tasker requires plugin output variables to be lowercase, so `%looprec_*` are **local** to the task that ran the LoopRec **Plugin** action (Shortcut and Send Intent actions return no variables). Two ways to check:
+
+1. **In a task (toggle-style):** add `Plugin → LoopRec → Get Status` first, then branch:
+   ```
+   A1: Get Status                       (Plugin → LoopRec)
+   A2: If %looprec_is_recording ~ true
+   A3:   Save Buffered                  (Plugin → LoopRec)
+   A4: Else
+   A5:   Start Loop Recording           (Plugin → LoopRec)
+   A6: End If
+   ```
+2. **Globally (any task/profile):** create a profile `State → Plugin → LoopRec Is Recording` (tick **Invert** for "not recording"). LoopRec tells Tasker the instant recording starts/stops. Use an Enter task `Variable Set %LoopRecRecording To 1` and an Exit task `Variable Clear %LoopRecRecording` — uppercase letters make it a global variable readable everywhere.
 
 ### Direct Broadcast / ADB Usage
 ```bash

@@ -409,3 +409,4 @@ class FinishClipTaskerActivity : QuickTaskerActionConfigActivity(TaskerControlAc
 class DiscardClipTaskerActivity : QuickTaskerActionConfigActivity(TaskerControlAction.DISCARD_CLIP)
 class ResetLoopTaskerActivity : QuickTaskerActionConfigActivity(TaskerControlAction.RESET_LOOP)
 class StopRecordingTaskerActivity : QuickTaskerActionConfigActivity(TaskerControlAction.STOP_RECORDING)
+class GetStatusTaskerActivity : QuickTaskerActionConfigActivity(TaskerControlAction.GET_STATUS)

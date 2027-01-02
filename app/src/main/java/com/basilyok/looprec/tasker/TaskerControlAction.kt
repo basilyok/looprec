@@ -70,9 +70,25 @@ enum class TaskerControlAction(
         description = "Stops loop recording (automatically saves any active extended clip first).",
         supportsCustomTitle = false,
         aliases = listOf("stop", "stop_loop")
+    ),
+    GET_STATUS(
+        id = "get_status",
+        title = "Get Status",
+        blurb = "Get recording status (no side effects)",
+        description = "Reads whether LoopRec is recording without changing anything. Sets %looprec_is_recording, %looprec_is_extended, and %looprec_buffered_ms in the calling task.",
+        supportsCustomTitle = false,
+        aliases = listOf("status", "query", "is_recording", "get_recording_status", "check_status")
     );
 
+    /** Query-only actions return Tasker variables but have no effect, so they are useless as shortcuts. */
+    val isQueryOnly: Boolean
+        get() = this == GET_STATUS
+
     companion object {
+        /** Actions that change recorder state (offered as launcher / Tasker App → Shortcut entries). */
+        val controlActions: List<TaskerControlAction>
+            get() = entries.filterNot { it.isQueryOnly }
+
         fun fromIdOrAlias(raw: String?): TaskerControlAction? {
             val trimmed = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
             val slug = trimmed
